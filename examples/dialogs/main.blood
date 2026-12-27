@@ -1,0 +1,143 @@
+namespace dialogs
+
+/// A note and one button for everything the platform can be asked for.
+pub struct State {
+    note: str = "Rødgrød med fløde"
+    result: str = "Nothing chosen yet"
+    glass: bool = true
+    saved: str = ""
+}
+
+pub enum Msg {
+    Note(str)
+    Glass(bool)
+    Show(native.AlertStyle)
+    AskClear
+    Clear
+    SaveAndClear
+    SavedThenClear(str)
+    Cancelled
+    Open
+    Opened(str)
+    ChooseMany
+    Chosen(Vec<str>)
+    ChooseFolder
+    Folder(str)
+    SaveAs
+    SaveTo(str)
+    ShowSaved
+    Copy
+    Paste
+    Pasted(str)
+    Website
+    Failed
+}
+
+pub fn view(s: State, mut v: native.View<Msg>) {
+    let plain = native.Button { glass: s.glass }
+    v.window_glass(s.glass)
+    v.row { mut v =>
+        v.label_with("Dialogs", .Title)
+        v.spacer()
+        v.checkbox("Glass", s.glass) { on => .Glass(on) }
+    }
+    v.row { mut v =>
+        v.key("note")
+        v.text_field(s.note, native.TextField { placeholder: "Note" }) { move text => .Note(text) }
+        v.button_with("Clear", native.Button { role: .Destructive, glass: s.glass, enabled: !s.note.is_empty() }, .AskClear)
+    }
+    v.row { mut v =>
+        v.button_with("Open…", plain, .Open)
+        v.button_with("Save As…", plain, .SaveAs)
+        v.button_with("Show Saved File", native.Button { glass: s.glass, enabled: !s.saved.is_empty() }, .ShowSaved)
+    }
+    v.row { mut v =>
+        v.button_with("Choose Files…", plain, .ChooseMany)
+        v.button_with("Choose Folder…", plain, .ChooseFolder)
+    }
+    v.row { mut v =>
+        v.button_with("Copy", plain, .Copy)
+        v.button_with("Paste", plain, .Paste)
+        v.button_with("Open Website", plain, .Website)
+    }
+    v.row { mut v =>
+        v.button_with("Info", plain, .Show(.Info))
+        v.button_with("Warning", plain, .Show(.Warning))
+        v.button_with("Error", plain, .Show(.Error))
+    }
+    v.spacer()
+    v.label_with(s.result, .Secondary)
+}
+
+priv fn save(mut s: State, path: str, mut commands: native.Commands<Msg>) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.write_atomic(path, s.note) catch {
+        std.sys.IoError { .. } => {
+            commands.alert("Couldn't save the file", path, .Error)
+            return false
+        }
+    }
+    s.saved = path.clone()
+    s.result = "Saved $path"
+    true
+}
+
+pub fn update(mut s: State, move msg: Msg, mut commands: native.Commands<Msg>) needs { std.sys.Fs } {
+    match move msg {
+        .Note(text) => s.note = text
+        .Glass(on) => s.glass = on
+        .Show(style) => match style {
+            .Info => commands.alert("The backup is finished", "It took 4 minutes.")
+            .Warning => commands.alert("The disk is almost full", "There's 1 GB left.", .Warning)
+            .Error => commands.alert("The backup stopped", "The disk was disconnected.", .Error)
+        }
+        .AskClear => commands.confirm(native.Confirm {
+            title: "Save the note before clearing it?"
+            message: "It's gone for good if you don't."
+            style: .Warning
+            buttons: [
+                native.Choice { title: "Save…", role: .Primary, send: .SaveAndClear }
+                native.Choice { title: "Don't Save", role: .Destructive, send: .Clear }
+            ]
+            cancelled: .Some(.Cancelled)
+        })
+        .Clear => {
+            s.note = ""
+            s.result = "Cleared"
+            commands.focus("note")
+        }
+        .SaveAndClear => commands.save_as(.SavedThenClear, "note.txt", ["txt"], .Some(.Cancelled))
+        .SavedThenClear(path) => if save(mut s, path, mut commands) { s.note = "" }
+        .Cancelled => s.result = "Cancelled"
+        .Open => commands.choose_file(.Opened, ["txt", "md"], .Some(.Cancelled))
+        .Opened(path) => {
+            let text = std.sys.Fs.read_text(path) catch {
+                std.sys.IoError { .. } | std.Malformed { .. } => {
+                    commands.alert("Couldn't open the file", "It may be gone, or it isn't text.", .Error)
+                    return
+                }
+            }
+            s.note = text.trim()
+            s.result = "Opened $path"
+        }
+        .ChooseMany => commands.choose_files(.Chosen, [], .Some(.Cancelled))
+        .Chosen(paths) => s.result = "${paths.len()} chosen: ${std.text.join(paths, ", ")}"
+        .ChooseFolder => commands.choose_folder(.Folder, .Some(.Cancelled))
+        .Folder(path) => s.result = "Folder $path"
+        .SaveAs => commands.save_as(.SaveTo, "note.txt", ["txt"], .Some(.Cancelled))
+        .SaveTo(path) => { let _ = save(mut s, path, mut commands) }
+        .ShowSaved => commands.open_file(s.saved, .Some(.Failed))
+        .Copy => { commands.write_clipboard(s.note); s.result = "Copied" }
+        .Paste => commands.read_clipboard(.Pasted)
+        .Pasted(text) => { s.note = text; s.result = "Pasted" }
+        .Website => commands.open_url("https://github.com/lassejlv/blood-native", .Some(.Failed))
+        .Failed => commands.alert("Couldn't open it", "No app on this computer can.", .Error)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { native.Platform, std.sys.Host } {
+        native.run(native.Window { title: "Dialogs", width: 460, height: 330 }, State {}, view) { mut s, move msg, mut c =>
+            update(mut s, move msg, mut c)
+        }
+    }
+}

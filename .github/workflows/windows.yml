@@ -24,3 +24,4 @@ jobs:
       - run: blood check
       - run: blood test
       - run: blood build tasks.main -o tasks.exe
+      - run: blood build dialogs.main -o dialogs.exe

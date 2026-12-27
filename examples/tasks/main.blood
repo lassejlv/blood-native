@@ -17,6 +17,7 @@ pub enum Msg {
     Remove(u64)
     HideDone(bool)
     Glass(bool)
+    AskClear
     ClearDone
 }
 
@@ -48,11 +49,11 @@ pub fn view(s: State, mut v: native.View<Msg>) {
         v.label_with(if left == 1 { "1 task left" } else { "$left tasks left" }, .Secondary)
         v.spacer()
         v.checkbox("Hide completed", s.hide_done) { on => .HideDone(on) }
-        v.button_with("Clear Completed", native.Button { role: .Destructive, glass: s.glass, enabled: left < s.tasks.len() }, .ClearDone)
+        v.button_with("Clear Completed", native.Button { role: .Destructive, glass: s.glass, enabled: left < s.tasks.len() }, .AskClear)
     }
 }
 
-pub fn update(mut s: State, move msg: Msg, mut commands: native.Commands) {
+pub fn update(mut s: State, move msg: Msg, mut commands: native.Commands<Msg>) {
     match move msg {
         .Draft(text) => s.draft = text
         .Add => {
@@ -67,6 +68,14 @@ pub fn update(mut s: State, move msg: Msg, mut commands: native.Commands) {
         .Remove(id) => s.tasks.retain { t => t.id != id }
         .HideDone(on) => s.hide_done = on
         .Glass(on) => s.glass = on
+        .AskClear => {
+            let done = [t.id for t in s.tasks if t.done].len()
+            commands.confirm(native.Confirm {
+                title: if done == 1 { "Remove the completed task?" } else { "Remove $done completed tasks?" }
+                message: "You can't undo this."
+                buttons: [native.Choice { title: "Remove", role: .Destructive, send: .ClearDone }]
+            })
+        }
         .ClearDone => s.tasks.retain { t => !t.done }
     }
 }

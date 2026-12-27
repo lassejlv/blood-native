@@ -1,7 +1,7 @@
 namespace tasks
 
 priv fn send(mut s: State, move msg: Msg) {
-    let commands = native.Commands.new()
+    let commands = native.Commands<Msg>.new()
     update(mut s, move msg, mut commands)
 }
 
@@ -12,6 +12,8 @@ test "a task is added, finished and cleared" {
     assert s.draft == "" && s.tasks.len() == 4
     assert s.tasks[3].title == "Call mum"
     send(mut s, .Done { id: 4, done: true })
+    send(mut s, .AskClear)
+    assert s.tasks.len() == 4
     send(mut s, .ClearDone)
     assert [t.id for t in s.tasks] == [1, 3]
 }

@@ -8,7 +8,7 @@ Package {
             c_sources: ["backends/macos/backend.m"]
             include_dirs: ["backends"]
             c_flags: ["-std=c23", "-fobjc-arc"]
-            frameworks: ["AppKit"]
+            frameworks: ["AppKit", "UniformTypeIdentifiers"]
         }
         linux: Link {
             c_sources: ["backends/linux/backend.c"]

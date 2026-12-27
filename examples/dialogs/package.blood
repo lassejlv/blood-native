@@ -1,0 +1,7 @@
+Package {
+    name: "dialogs"
+    version: "0.1.0"
+    entry: "dialogs.main"
+    caps: [.Fs]
+    deps: [Dep { name: "native", allow_ffi: true }]
+}

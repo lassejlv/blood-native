@@ -1,0 +1,245 @@
+namespace native
+
+/// How serious an alert is. The platform picks the icon.
+@derive(Copy, Eq, Show)
+pub enum AlertStyle { Info, Warning, Error }
+
+priv fn style_code(s: AlertStyle) -> u32 {
+    match s {
+        .Info => 0
+        .Warning => 1
+        .Error => 2
+    }
+}
+
+/// One button of a confirmation, and the message it sends.
+pub struct Choice<Msg> {
+    pub title: str
+    /// Return presses the `.Primary` button. `.Destructive` marks one that deletes something.
+    pub role: Role = .Normal
+    pub send: Msg
+}
+
+/// A question with buttons. There's always a cancel button, which Escape presses. Return presses it
+/// too when no other button is `.Primary`.
+pub struct Confirm<Msg> {
+    pub title: str
+    pub message: str = ""
+    pub style: AlertStyle = .Info
+    pub buttons: Vec<Choice<Msg>>
+    pub cancel: str = "Cancel"
+    /// Sent when the user cancels.
+    pub cancelled: Option<Msg> = .None
+}
+
+/// Something the platform does and then answers.
+@derive(Eq, Show)
+priv enum Ask {
+    Alert { style: AlertStyle, title: str, message: str, buttons: Vec<str>, roles: Vec<u32> }
+    Pick { kind: u32, name: str = "", extensions: Vec<str> = [] }
+    ReadClipboard
+    Launch { kind: u32, target: str }
+}
+
+/// Turns an answer into a message. Blood can't store a closure, but it can store a function, and
+/// `Msg.Opened` is one.
+@derive(Copy)
+priv enum Reply<Msg> {
+    None
+    Path(fn(move str) -> Msg)
+    Paths(fn(move Vec<str>) -> Msg)
+    Text(fn(move str) -> Msg)
+}
+
+priv struct Request<Msg> {
+    ask: Ask
+    reply: Reply<Msg> = .None
+    /// The message of each button of a confirmation, without Cancel.
+    buttons: Vec<Msg> = []
+    /// Sent when the user cancels, or it fails.
+    otherwise: Option<Msg> = .None
+}
+
+/// Things `update` can ask for besides changing the state. The answer to a question comes back as a
+/// message. Questions are asked one at a time, in order.
+pub struct Commands<Msg> {
+    priv quitting: bool = false
+    priv focusing: str = ""
+    priv clipboard: Option<str> = .None
+    priv requests: Vec<Request<Msg>> = []
+}
+
+/// For calling an app's `update` in a test.
+pub fn Commands.new<Msg>() -> Commands<Msg> { Commands {} }
+
+/// Closes the window and returns from `run`, also when a dialog is open.
+pub fn Commands.quit<Msg>(mut c: Commands<Msg>) { c.quitting = true }
+
+/// Moves the keyboard focus to the control with this key.
+pub fn Commands.focus<Msg>(mut c: Commands<Msg>, key: str) { c.focusing = key.clone() }
+
+/// Shows an alert with an OK button.
+pub fn Commands.alert<Msg>(mut c: Commands<Msg>, title: str, message: str = "", style: AlertStyle = .Info) {
+    let ask = Ask.Alert { style, title: title.clone(), message: message.clone(), buttons: ["OK"], roles: [role_code(.Primary)] }
+    c.requests.push(Request { ask: move ask })
+}
+
+/// Asks a question and sends the message of the button the user pressed.
+pub fn Commands.confirm<Msg>(mut c: Commands<Msg>, move question: Confirm<Msg>) {
+    let roles = button_roles(question.buttons)
+    let Confirm { title, message, style, buttons, cancel, cancelled } = move question
+    let titles: Vec<str> = [move cancel]
+    let messages: Vec<Msg> = []
+    for b in move buttons {
+        let Choice { title: label, send, .. } = move b
+        titles.push(move label)
+        messages.push(move send)
+    }
+    let ask = Ask.Alert { style, title: move title, message: move message, buttons: move titles, roles: move roles }
+    c.requests.push(Request { ask: move ask, buttons: move messages, otherwise: move cancelled })
+}
+
+/// Lets the user choose a file and sends its path. `extensions`, such as `["txt", "md"]`, limits the
+/// choice. When the user cancels, `cancelled` is sent, or nothing.
+pub fn Commands.choose_file<Msg>(
+    mut c: Commands<Msg>,
+    reply: fn(move str) -> Msg,
+    extensions: Vec<str> = [],
+    move cancelled: Option<Msg> = .None,
+) {
+    let ask = Ask.Pick { kind: PICK_FILE(), extensions: extensions.clone() }
+    c.requests.push(Request { ask: move ask, reply: .Path(reply), otherwise: move cancelled })
+}
+
+/// Like `choose_file`, for one or more files.
+pub fn Commands.choose_files<Msg>(
+    mut c: Commands<Msg>,
+    reply: fn(move Vec<str>) -> Msg,
+    extensions: Vec<str> = [],
+    move cancelled: Option<Msg> = .None,
+) {
+    let ask = Ask.Pick { kind: PICK_FILES(), extensions: extensions.clone() }
+    c.requests.push(Request { ask: move ask, reply: .Paths(reply), otherwise: move cancelled })
+}
+
+/// Lets the user choose a folder and sends its path.
+pub fn Commands.choose_folder<Msg>(mut c: Commands<Msg>, reply: fn(move str) -> Msg, move cancelled: Option<Msg> = .None) {
+    c.requests.push(Request { ask: .Pick { kind: PICK_FOLDER() }, reply: .Path(reply), otherwise: move cancelled })
+}
+
+/// Asks where to save a file, suggesting `name`, and sends the path. A name typed without an
+/// extension gets the first of `extensions`. The dialog asks before it lets the user pick a file
+/// that's already there. Writing the file is up to the app.
+pub fn Commands.save_as<Msg>(
+    mut c: Commands<Msg>,
+    reply: fn(move str) -> Msg,
+    name: str = "",
+    extensions: Vec<str> = [],
+    move cancelled: Option<Msg> = .None,
+) {
+    let ask = Ask.Pick { kind: PICK_SAVE(), name: name.clone(), extensions: extensions.clone() }
+    c.requests.push(Request { ask: move ask, reply: .Path(reply), otherwise: move cancelled })
+}
+
+/// Puts text on the clipboard.
+pub fn Commands.write_clipboard<Msg>(mut c: Commands<Msg>, text: str) { c.clipboard = .Some(text.clone()) }
+
+/// Sends the text on the clipboard, or "" when it holds none.
+pub fn Commands.read_clipboard<Msg>(mut c: Commands<Msg>, reply: fn(move str) -> Msg) {
+    c.requests.push(Request { ask: .ReadClipboard, reply: .Text(reply) })
+}
+
+/// Opens an `http`, `https` or `mailto` address in the user's default app. `failed` is sent for any
+/// other address and when no app could open it.
+pub fn Commands.open_url<Msg>(mut c: Commands<Msg>, url: str, move failed: Option<Msg> = .None) {
+    c.requests.push(Request { ask: .Launch { kind: LAUNCH_URL(), target: url.clone() }, otherwise: move failed })
+}
+
+/// Opens a file in its default app, as a double-click would. That can run a program, so don't pass a
+/// path you don't trust. `failed` is sent when the file is gone or no app could open it.
+pub fn Commands.open_file<Msg>(mut c: Commands<Msg>, path: str, move failed: Option<Msg> = .None) {
+    c.requests.push(Request { ask: .Launch { kind: LAUNCH_FILE(), target: path.clone() }, otherwise: move failed })
+}
+
+/// Texts for the C interface, each followed by a NUL.
+priv fn pack(texts: Vec<str>) -> str {
+    let out = ""
+    for t in texts {
+        out.push(t.replace("\0", ""))
+        out.push("\0")
+    }
+    out
+}
+
+priv fn unpack(paths: str) -> Vec<str> { [p.clone() for p in paths.split("\0") if !p.is_empty()] }
+
+priv fn pack_extensions(extensions: Vec<str>) -> str {
+    pack([if e.starts_with(".") { e[1..].clone() } else { e.clone() } for e in extensions])
+}
+
+/// The buttons as the backend wants them: cancel first, and exactly one for Return.
+priv fn button_roles<Msg>(buttons: Vec<Choice<Msg>>) -> Vec<u32> {
+    let out: Vec<u32> = [role_code(.Primary)]
+    for b in buttons {
+        if b.role == .Primary && out[0] == role_code(.Normal) { out.push(role_code(.Normal)); continue }
+        if b.role == .Primary { out[0] = role_code(.Normal) }
+        out.push(role_code(b.role))
+    }
+    out
+}
+
+/// Whether an address is safe to hand to the platform. Windows would run a program for some others.
+priv fn is_web_address(url: str) -> bool {
+    let start = std.text.lower(url)
+    start.starts_with("https://") || start.starts_with("http://") || start.starts_with("mailto:")
+}
+
+/// Requests that wait for an answer, oldest first.
+priv struct Queue<Msg> {
+    requests: Vec<Request<Msg>> = []
+    /// How many of them have been answered.
+    answered: u64 = 0
+    /// Whether the platform is working on the next one.
+    asking: bool = false
+}
+
+/// Asks the next question unless one is still open. False when it was refused, which counts as
+/// answer 0.
+priv fn ask_next<Msg>(mut q: Queue<Msg>) -> bool needs { Platform } {
+    if q.asking || q.answered == q.requests.len() { return true }
+    q.asking = true
+    match q.requests[q.answered].ask {
+        .Alert { style, title, message, buttons, roles } => Platform.alert(style_code(style), title, message, pack(buttons), roles)
+        .Pick { kind, name, extensions } => Platform.pick(kind, name, pack_extensions(extensions))
+        .ReadClipboard => Platform.read_clipboard()
+        .Launch { kind, target } => {
+            if kind == LAUNCH_URL() && !is_web_address(target) { return false }
+            Platform.launch(kind, target)
+        }
+    }
+    true
+}
+
+/// The message for an answer. `answer` is 0 for cancelled or failed, else the number of the button,
+/// or 1. `text` is what `Platform.read_answer` gave.
+priv fn answer<Msg: std.Storable>(mut q: Queue<Msg>, number: u32, text: str) -> Option<Msg> {
+    if !q.asking { return .None }
+    let at = q.answered
+    let message: Option<Msg> = match q.requests[at].reply {
+        .Text(reply) => .Some(reply(text.clone()))
+        .Path(reply) if number > 0 => .Some(reply(text.replace("\0", "")))
+        .Paths(reply) if number > 0 => .Some(reply(unpack(text)))
+        _ => .None
+    }
+    if number == 0 && message is .None { message = std.mem.replace(mut q.requests[at].otherwise, .None) }
+    if number > 0 && message is .None {
+        message = try q.requests[at].buttons.swap_remove(number.to_u64() - 1)
+    }
+    q.asking = false
+    q.answered += 1
+    if q.answered == q.requests.len() {
+        q.requests = []
+        q.answered = 0
+    }
+    message
+}

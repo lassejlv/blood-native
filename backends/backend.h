@@ -1,4 +1,4 @@
-// The interface between the shared Blood code and a platform. A backend implements these twelve
+// The interface between the shared Blood code and a platform. A backend implements these eighteen
 // functions with the platform's own controls. src/platform.blood declares the same ones.
 //
 // Everything runs on the main thread. Text is UTF-8 with a length and no trailing NUL, and is only
@@ -46,6 +46,25 @@ enum {
     BN_PRESS,      // a button was pressed
     BN_CHANGE,     // the user edited a text field or switched a checkbox
     BN_SUBMIT,     // Return was pressed in a text field
+    BN_ANSWER,     // the answer to a request, described further down; id is the answer
+};
+
+enum {
+    BN_INFO = 0,
+    BN_WARNING,
+    BN_ERROR,
+};
+
+enum {
+    BN_PICK_FILE = 1, // one existing file
+    BN_PICK_FILES,    // one or more existing files
+    BN_PICK_FOLDER,   // one existing folder
+    BN_PICK_SAVE,     // where to save a file, which may not exist yet
+};
+
+enum {
+    BN_LAUNCH_URL = 1, // an http, https or mailto address; the core lets no other through
+    BN_LAUNCH_FILE,    // a path
 };
 
 typedef struct {
@@ -88,5 +107,44 @@ void bn_wait(BNEvent *event);
 size_t bn_read_text(uint32_t id, uint8_t *buffer, size_t capacity);
 uint32_t bn_read_checked(uint32_t id);
 
-// Closes the window and drops every control.
+// Closes the window and drops every control. A dialog that's still open goes with it, unanswered.
 void bn_close(void);
+
+// Requests: bn_alert, bn_pick, bn_read_clipboard and bn_launch.
+//
+// Each returns right away and gets exactly one BN_ANSWER event later, however it ends, also when it
+// couldn't be started. Answer 0 always means the user cancelled, or it failed. The core waits for the
+// answer before it makes the next request, so there's never more than one. It goes on calling every
+// other function meanwhile, and no event may be lost.
+//
+// Dialogs belong to the window and block its controls, but the window must still redraw, and quitting
+// must still queue BN_QUIT. When a dialog is gone, the control that had the focus has it again.
+
+// Shows an alert. `labels` holds `count` button titles, each followed by a NUL, and `roles` their roles,
+// numbered as for BN_ROLE. Label 0 is OK or Cancel: Escape and closing the dialog press it. Exactly one
+// button has role 1, and Return presses it. It can be label 0, which then has both keys. Put the buttons
+// in the platform's usual order. The answer is the number of the label.
+void bn_alert(uint32_t style, const uint8_t *title, size_t title_length, const uint8_t *message, size_t message_length,
+              const uint8_t *labels, size_t labels_length, const uint32_t *roles, size_t count);
+
+// Lets the user pick a file or folder. `name` is the file name to suggest when saving. `extensions` has no
+// dots and a NUL after each. If there are any, only those files can be picked, in upper or lower case, and
+// a name typed without an extension gets the first one. The dialog asks before replacing a file, about the
+// name with its extension. The answer is 1, and bn_read_answer then gives the absolute paths, each
+// followed by a NUL.
+void bn_pick(uint32_t kind, const uint8_t *name, size_t name_length, const uint8_t *extensions, size_t extensions_length);
+
+// Replaces the clipboard with plain text. Lines end with \n here and in bn_read_clipboard, whatever the
+// platform uses. Not a request: it has no answer.
+void bn_write_clipboard(const uint8_t *text, size_t length);
+
+// The answer is 1 if the clipboard holds text, and bn_read_answer then gives it. It has no NUL after it.
+void bn_read_clipboard(void);
+
+// Opens an address or a file in the user's default app. The answer is 1 once the platform has accepted it,
+// and 0 if the file doesn't exist or nothing can open it. Never search for a file by name or run a command.
+void bn_launch(uint32_t kind, const uint8_t *target, size_t length);
+
+// The text that came with the last answer. Works like bn_read_text. The backend keeps the text until the
+// next request, and the core copies it out.
+size_t bn_read_answer(uint8_t *buffer, size_t capacity);
