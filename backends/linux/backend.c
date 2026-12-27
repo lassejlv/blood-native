@@ -7,8 +7,8 @@
 #include <string.h>
 #include "backend.h"
 
-#if !ADW_CHECK_VERSION(1, 4, 0)
-#error "blood-native needs libadwaita 1.4 or later."
+#if !ADW_CHECK_VERSION(1, 5, 0)
+#error "blood-native needs libadwaita 1.5 or later."
 #endif
 
 typedef struct {
@@ -30,6 +30,12 @@ static struct {
     guint terminate;
     int width, height;
     gboolean applying; // the core is changing a control, so its signals aren't the user's
+    GCancellable *request; // the one that hasn't been answered
+    GString *answer;
+    uint32_t picking;
+    GtkFileFilter *filter; // the files that can be picked, or NULL for all
+    char *extension;       // what a name typed without one gets
+    GFile *replacing;      // the file the user is asked about
 } app;
 
 static Node *node(uint32_t id) { return g_hash_table_lookup(app.nodes, GUINT_TO_POINTER(id)); }
@@ -59,6 +65,13 @@ static gboolean quit_shortcut(GtkWidget *widget, GVariant *arguments, gpointer d
 static gboolean terminated(gpointer data) {
     emit(BN_QUIT, 0);
     return G_SOURCE_CONTINUE;
+}
+
+// GTK drops a request to close the window while a file picker is open.
+static gboolean surface_event(GdkSurface *surface, GdkEvent *event, gpointer data) {
+    if (gdk_event_get_event_type(event) != GDK_DELETE) return FALSE;
+    emit(BN_QUIT, 0);
+    return TRUE;
 }
 
 static void add_shortcut(GtkEventController *shortcuts, guint key) {
@@ -114,10 +127,17 @@ uint32_t bn_open(const uint8_t *title, size_t length, uint32_t width, uint32_t h
     adw_toolbar_view_add_top_bar(ADW_TOOLBAR_VIEW(app.content), app.header);
     adw_window_set_content(ADW_WINDOW(app.window), app.content);
 
+    // An open alert stops keys on their way up, so catch these on the way down.
     GtkEventController *shortcuts = gtk_shortcut_controller_new();
+    gtk_event_controller_set_propagation_phase(shortcuts, GTK_PHASE_CAPTURE);
     add_shortcut(shortcuts, GDK_KEY_q);
     add_shortcut(shortcuts, GDK_KEY_w);
     gtk_widget_add_controller(GTK_WIDGET(app.window), shortcuts);
+    // libadwaita's own handler would only close an open alert.
+    guint request = g_signal_lookup("close-request", GTK_TYPE_WINDOW);
+    gulong handler;
+    while ((handler = g_signal_handler_find(app.window, G_SIGNAL_MATCH_ID | G_SIGNAL_MATCH_UNBLOCKED, request, 0, NULL, NULL, NULL)))
+        g_signal_handler_block(app.window, handler);
     g_signal_connect(app.window, "close-request", G_CALLBACK(close_requested), NULL);
     app.terminate = g_unix_signal_add(SIGTERM, terminated, NULL);
     return 1;
@@ -367,6 +387,7 @@ void bn_show(void) {
     GtkWidget *field = first_field(app.content);
     if (field) focus(field);
     gtk_window_present(app.window);
+    g_signal_connect(gtk_native_get_surface(GTK_NATIVE(app.window)), "event", G_CALLBACK(surface_event), NULL);
 }
 
 void bn_focus(uint32_t id) { focus(node(id)->widget); }
@@ -389,10 +410,38 @@ uint32_t bn_read_checked(uint32_t id) {
     return gtk_check_button_get_active(GTK_CHECK_BUTTON(node(id)->widget));
 }
 
+static void clipboard_stored(GObject *clipboard, GAsyncResult *result, gpointer waiting) {
+    gdk_clipboard_store_finish(GDK_CLIPBOARD(clipboard), result, NULL);
+    *(gboolean *)waiting = FALSE;
+}
+
+// On X11 the clipboard's text belongs to the app, and is lost with it unless a clipboard manager takes over.
+static void keep_clipboard(void) {
+    static gboolean waiting;
+    GdkClipboard *clipboard = gdk_display_get_clipboard(gdk_display_get_default());
+    if (!gdk_clipboard_is_local(clipboard)) return;
+    waiting = TRUE;
+    gdk_clipboard_store_async(clipboard, G_PRIORITY_HIGH, NULL, clipboard_stored, &waiting);
+    gint64 end = g_get_monotonic_time() + G_USEC_PER_SEC;
+    while (waiting && g_get_monotonic_time() < end) {
+        if (!g_main_context_iteration(NULL, FALSE)) g_usleep(1000);
+    }
+}
+
 void bn_close(void) {
     app.applying = TRUE;
     g_source_remove(app.terminate);
+    if (app.request) {
+        GCancellable *request = g_steal_pointer(&app.request);
+        g_cancellable_cancel(request);
+        g_object_unref(request);
+    }
     gtk_window_destroy(app.window);
+    keep_clipboard();
+    if (app.answer) g_string_free(app.answer, TRUE);
+    g_clear_object(&app.filter);
+    g_clear_object(&app.replacing);
+    g_free(app.extension);
     g_hash_table_destroy(app.nodes);
     g_queue_clear_full(&app.events, g_free);
     gtk_style_context_remove_provider_for_display(gdk_display_get_default(), GTK_STYLE_PROVIDER(app.css));
@@ -402,11 +451,294 @@ void bn_close(void) {
     memset(&app, 0, sizeof app);
 }
 
-// Not written yet. Each one answers "cancelled" or "failed" at once, so the app goes on.
+// Each request has its own GCancellable, which its callbacks hold on to. A callback whose request isn't
+// the open one is late: the request has been answered, or the app has quit.
+static GCancellable *begin(void) {
+    if (app.answer) g_string_free(app.answer, TRUE);
+    app.answer = NULL;
+    app.request = g_cancellable_new();
+    return app.request;
+}
+
+static void finish(GCancellable *request, uint32_t number) {
+    if (request != app.request) return;
+    g_clear_object(&app.request);
+    emit(BN_ANSWER, number);
+}
+
+static void show_alert(AdwDialog *alert, GCallback response) {
+    g_signal_connect_data(alert, "response", response, g_object_ref(app.request), (GClosureNotify)(void (*)(void))g_object_unref, 0);
+    // With one button, libadwaita leaves the focus on the text, where Return does nothing.
+    adw_dialog_set_focus(alert, adw_dialog_get_default_widget(alert));
+    adw_dialog_present(alert, GTK_WIDGET(app.window));
+}
+
+static void alert_answered(AdwAlertDialog *alert, const char *response, gpointer request) {
+    finish(request, (uint32_t)g_ascii_strtoull(response, NULL, 10));
+}
+
+static void add_choice(AdwAlertDialog *alert, size_t number, const char *title, uint32_t role) {
+    char *id = g_strdup_printf("%zu", number);
+    // An underscore would underline the letter after it.
+    GString *label = g_string_new(title);
+    g_string_replace(label, "_", "__", 0);
+    adw_alert_dialog_add_response(alert, id, label->str);
+    if (role == 1) adw_alert_dialog_set_default_response(alert, id);
+    if (role == 1 && number) adw_alert_dialog_set_response_appearance(alert, id, ADW_RESPONSE_SUGGESTED);
+    if (role == 2) adw_alert_dialog_set_response_appearance(alert, id, ADW_RESPONSE_DESTRUCTIVE);
+    g_string_free(label, TRUE);
+    g_free(id);
+}
+
+// GNOME's alerts have no icons, so all styles look the same.
 void bn_alert(uint32_t style, const uint8_t *title, size_t title_length, const uint8_t *message, size_t message_length,
-              const uint8_t *labels, size_t labels_length, const uint32_t *roles, size_t count) { emit(BN_ANSWER, 0); }
-void bn_pick(uint32_t kind, const uint8_t *name, size_t name_length, const uint8_t *extensions, size_t extensions_length) { emit(BN_ANSWER, 0); }
-void bn_write_clipboard(const uint8_t *text, size_t length) {}
-void bn_read_clipboard(void) { emit(BN_ANSWER, 0); }
-void bn_launch(uint32_t kind, const uint8_t *target, size_t length) { emit(BN_ANSWER, 0); }
-size_t bn_read_answer(uint8_t *buffer, size_t capacity) { return 0; }
+              const uint8_t *labels, size_t labels_length, const uint32_t *roles, size_t count) {
+    begin();
+    char *heading = g_utf8_make_valid((const char *)title, (gssize)title_length);
+    char *body = g_utf8_make_valid((const char *)message, (gssize)message_length);
+    AdwAlertDialog *alert = ADW_ALERT_DIALOG(adw_alert_dialog_new(heading, body));
+    const char **titles = g_new(const char *, count);
+    const char *next = (const char *)labels;
+    size_t primary = 0;
+    for (size_t i = 0; i < count; i++) {
+        titles[i] = next;
+        next += strlen(next) + 1;
+        if (roles[i] == 1) primary = i;
+    }
+    // Cancel comes first and the button for Return last.
+    add_choice(alert, 0, titles[0], roles[0]);
+    for (size_t i = count - 1; i > 0; i--) {
+        if (i != primary) add_choice(alert, i, titles[i], roles[i]);
+    }
+    if (primary) add_choice(alert, primary, titles[primary], roles[primary]);
+    adw_alert_dialog_set_close_response(alert, "0");
+    show_alert(ADW_DIALOG(alert), G_CALLBACK(alert_answered));
+    g_free(titles);
+    g_free(heading);
+    g_free(body);
+}
+
+static void picked(GObject *source, GAsyncResult *result, gpointer request);
+
+// Starts at `file` when there is one, and suggests its name when saving.
+static void show_picker(GFile *file, const char *name) {
+    GtkFileDialog *dialog = gtk_file_dialog_new();
+    if (app.filter) {
+        GListStore *filters = g_list_store_new(GTK_TYPE_FILE_FILTER);
+        g_list_store_append(filters, app.filter);
+        gtk_file_dialog_set_filters(dialog, G_LIST_MODEL(filters));
+        g_object_unref(filters);
+    }
+    if (file) gtk_file_dialog_set_initial_file(dialog, file);
+    else if (name && *name) gtk_file_dialog_set_initial_name(dialog, name);
+    gpointer request = g_object_ref(app.request);
+    switch (app.picking) {
+        case BN_PICK_FILES: gtk_file_dialog_open_multiple(dialog, app.window, app.request, picked, request); break;
+        case BN_PICK_FOLDER: gtk_file_dialog_select_folder(dialog, app.window, app.request, picked, request); break;
+        case BN_PICK_SAVE: gtk_file_dialog_save(dialog, app.window, app.request, picked, request); break;
+        default: gtk_file_dialog_open(dialog, app.window, app.request, picked, request); break;
+    }
+    g_object_unref(dialog);
+}
+
+static GListModel *picked_files(GtkFileDialog *dialog, GAsyncResult *result) {
+    GFile *file;
+    switch (app.picking) {
+        case BN_PICK_FILES: return gtk_file_dialog_open_multiple_finish(dialog, result, NULL);
+        case BN_PICK_FOLDER: file = gtk_file_dialog_select_folder_finish(dialog, result, NULL); break;
+        case BN_PICK_SAVE: file = gtk_file_dialog_save_finish(dialog, result, NULL); break;
+        default: file = gtk_file_dialog_open_finish(dialog, result, NULL); break;
+    }
+    if (!file) return NULL;
+    GListStore *files = g_list_store_new(G_TYPE_FILE);
+    g_list_store_append(files, file);
+    g_object_unref(file);
+    return G_LIST_MODEL(files);
+}
+
+static gboolean fits_filter(const char *path) {
+    if (!app.filter) return TRUE;
+    char *name = g_filename_display_basename(path);
+    GFileInfo *info = g_file_info_new();
+    g_file_info_set_display_name(info, name);
+    gboolean fits = gtk_filter_match(GTK_FILTER(app.filter), info);
+    g_object_unref(info);
+    g_free(name);
+    return fits;
+}
+
+// "note.md" has an extension. ".note", "note." and "Meeting 12.30" don't.
+static gboolean has_extension(const char *path) {
+    const char *name = strrchr(path, '/') + 1, *dot = strrchr(name, '.');
+    if (!dot || dot == name || strchr(dot, ' ')) return FALSE;
+    while (*++dot) if (!g_ascii_isdigit(*dot)) return TRUE;
+    return FALSE;
+}
+
+static void finish_with_path(GCancellable *request, const char *path) {
+    app.answer = g_string_new(path);
+    g_string_append_c(app.answer, '\0');
+    finish(request, 1);
+}
+
+static void replace_answered(AdwAlertDialog *alert, const char *response, gpointer request) {
+    if (request != app.request) return;
+    GFile *file = g_steal_pointer(&app.replacing);
+    if (g_str_equal(response, "replace")) finish_with_path(request, g_file_peek_path(file));
+    else show_picker(file, NULL);
+    g_object_unref(file);
+}
+
+// The picker asks about the name as it was typed, so ask again about the one with its extension. The words
+// are GTK's own, which come translated.
+static void ask_to_replace(const char *path) {
+    char *name = g_filename_display_basename(path);
+    char *question = g_strdup_printf(g_dgettext("gtk40", "A file named “%s” already exists.  Do you want to replace it?"), name);
+    AdwAlertDialog *alert = ADW_ALERT_DIALOG(adw_alert_dialog_new(question, NULL));
+    adw_alert_dialog_add_responses(alert, "cancel", g_dgettext("gtk40", "_Cancel"), "replace", g_dgettext("gtk40", "_Replace"), NULL);
+    adw_alert_dialog_set_response_appearance(alert, "replace", ADW_RESPONSE_DESTRUCTIVE);
+    adw_alert_dialog_set_default_response(alert, "cancel");
+    adw_alert_dialog_set_close_response(alert, "cancel");
+    app.replacing = g_file_new_for_path(path);
+    show_alert(ADW_DIALOG(alert), G_CALLBACK(replace_answered));
+    g_free(question);
+    g_free(name);
+}
+
+static void save_picked(GCancellable *request, const char *path) {
+    if (fits_filter(path) || has_extension(path)) {
+        finish_with_path(request, path);
+        return;
+    }
+    char *full = g_strconcat(path, g_str_has_suffix(path, ".") ? "" : ".", app.extension, NULL);
+    if (g_file_test(full, G_FILE_TEST_EXISTS)) ask_to_replace(full);
+    else finish_with_path(request, full);
+    g_free(full);
+}
+
+static void open_picked(GCancellable *request, GListModel *files) {
+    GString *paths = g_string_new(NULL);
+    for (guint i = 0; i < g_list_model_get_n_items(files); i++) {
+        GFile *file = g_list_model_get_item(files, i);
+        const char *path = g_file_peek_path(file);
+        // The user can type the name of a file that's hidden by the filter, or that isn't there.
+        if (path && !(fits_filter(path) && g_file_test(path, G_FILE_TEST_EXISTS))) {
+            show_picker(file, NULL);
+            g_object_unref(file);
+            g_string_free(paths, TRUE);
+            return;
+        }
+        // A file on a server may have no path.
+        if (path) g_string_append_len(paths, path, (gssize)strlen(path) + 1);
+        g_object_unref(file);
+    }
+    app.answer = paths;
+    finish(request, paths->len > 0);
+}
+
+static void picked(GObject *source, GAsyncResult *result, gpointer request) {
+    if (request == app.request) {
+        GListModel *files = picked_files(GTK_FILE_DIALOG(source), result);
+        GFile *first = files ? g_list_model_get_item(files, 0) : NULL;
+        const char *path = first ? g_file_peek_path(first) : NULL;
+        if (!first) finish(request, 0);
+        else if (app.picking != BN_PICK_SAVE) open_picked(request, files);
+        else if (path) save_picked(request, path);
+        else finish(request, 0);
+        g_clear_object(&first);
+        g_clear_object(&files);
+    }
+    g_object_unref(request);
+}
+
+void bn_pick(uint32_t kind, const uint8_t *name, size_t name_length, const uint8_t *extensions, size_t extensions_length) {
+    begin();
+    app.picking = kind;
+    g_clear_object(&app.filter);
+    g_clear_pointer(&app.extension, g_free);
+    if (extensions_length) {
+        const char *next = (const char *)extensions, *end = next + extensions_length;
+        app.extension = g_strdup(next);
+        app.filter = gtk_file_filter_new();
+        GString *title = g_string_new(NULL);
+        for (; next < end; next += strlen(next) + 1) {
+            gtk_file_filter_add_suffix(app.filter, next);
+            g_string_append_printf(title, "%s*.%s", title->len ? ", " : "", next);
+        }
+        gtk_file_filter_set_name(app.filter, title->str);
+        g_string_free(title, TRUE);
+    }
+    char *suggested = g_utf8_make_valid((const char *)name, (gssize)name_length);
+    show_picker(NULL, suggested);
+    g_free(suggested);
+}
+
+void bn_write_clipboard(const uint8_t *text, size_t length) {
+    char *value = g_utf8_make_valid((const char *)text, (gssize)length);
+    gdk_clipboard_set_text(gdk_display_get_clipboard(gdk_display_get_default()), value);
+    g_free(value);
+}
+
+static void clipboard_read(GObject *clipboard, GAsyncResult *result, gpointer request) {
+    char *text = gdk_clipboard_read_text_finish(GDK_CLIPBOARD(clipboard), result, NULL);
+    if (request == app.request) {
+        if (text) {
+            app.answer = g_string_new(text);
+            g_string_replace(app.answer, "\r\n", "\n", 0);
+        }
+        finish(request, text != NULL);
+    }
+    g_free(text);
+    g_object_unref(request);
+}
+
+static gboolean clipboard_timed_out(gpointer request) {
+    finish(request, 0);
+    g_cancellable_cancel(request);
+    return G_SOURCE_REMOVE;
+}
+
+void bn_read_clipboard(void) {
+    GCancellable *request = begin();
+    // The text comes from the app that copied it, which may hang.
+    g_timeout_add_seconds_full(G_PRIORITY_DEFAULT, 5, clipboard_timed_out, g_object_ref(request), g_object_unref);
+    gdk_clipboard_read_text_async(gdk_display_get_clipboard(gdk_display_get_default()), request, clipboard_read, g_object_ref(request));
+}
+
+static void url_launched(GObject *launcher, GAsyncResult *result, gpointer request) {
+    finish(request, gtk_uri_launcher_launch_finish(GTK_URI_LAUNCHER(launcher), result, NULL));
+    g_object_unref(request);
+}
+
+static void file_launched(GObject *launcher, GAsyncResult *result, gpointer request) {
+    finish(request, gtk_file_launcher_launch_finish(GTK_FILE_LAUNCHER(launcher), result, NULL));
+    g_object_unref(request);
+}
+
+void bn_launch(uint32_t kind, const uint8_t *target, size_t length) {
+    GCancellable *request = begin();
+    char *text = g_strndup((const char *)target, length);
+    if (kind == BN_LAUNCH_URL) {
+        // GTK refuses spaces and letters such as ø. Escape those and leave the rest of the address alone.
+        char *url = g_uri_escape_string(text, "%:/?#[]@!$&'()*+,;=", FALSE);
+        GtkUriLauncher *launcher = gtk_uri_launcher_new(url);
+        gtk_uri_launcher_launch(launcher, app.window, request, url_launched, g_object_ref(request));
+        g_object_unref(launcher);
+        g_free(url);
+    } else if (g_file_test(text, G_FILE_TEST_EXISTS)) {
+        GFile *file = g_file_new_for_path(text);
+        GtkFileLauncher *launcher = gtk_file_launcher_new(file);
+        gtk_file_launcher_launch(launcher, app.window, request, file_launched, g_object_ref(request));
+        g_object_unref(launcher);
+        g_object_unref(file);
+    } else {
+        finish(request, 0);
+    }
+    g_free(text);
+}
+
+size_t bn_read_answer(uint8_t *buffer, size_t capacity) {
+    size_t length = app.answer ? app.answer->len : 0;
+    if (length && length <= capacity) memcpy(buffer, app.answer->str, length);
+    return length;
+}

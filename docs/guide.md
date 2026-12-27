@@ -32,7 +32,7 @@ Everything is solid for people who turned on Reduce Transparency. Tie it to your
 
 ## Dialogs, files and the clipboard
 
-`update` asks for these through `commands`, and the answer arrives as an ordinary message. The window keeps running meanwhile. They work on macOS today. On Linux and Windows the app is told that the user cancelled, or that it failed.
+`update` asks for these through `commands`, and the answer arrives as an ordinary message. The window keeps running meanwhile. They work on macOS and Linux today. On Windows the app is told that the user cancelled, or that it failed.
 
 **An alert** has an OK button and sends nothing. The style is `.Info`, `.Warning` or `.Error`. macOS shows the first two the same way.
 

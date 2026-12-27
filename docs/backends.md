@@ -36,7 +36,7 @@ Alerts, pickers, the clipboard and links are requests. The app asks in `update`,
 - **Line endings.** Windows keeps `\r\n` on the clipboard. Apps see `\n`.
 - **Opening files.** Check that the file exists first. `ShellExecute` searches for a bare name and runs what it finds.
 
-The Linux and Windows backends end with stand-ins that answer 0 to everything.
+The Windows backend ends with stand-ins that answer 0 to everything.
 
 ## Toolchain
 
@@ -68,6 +68,10 @@ What I know about Blood 0.0.22:
 - It uses libadwaita because plain GTK 4.14 ignores the desktop's dark setting. The setting comes through the desktop portal. Without one, the window is light.
 - There's no translucent material, so glass is solid: a pane becomes a card, and the window and buttons look as usual.
 - Return on a focused checkbox switches it, as in other GTK apps, and doesn't press the default button.
+- Alerts are `AdwAlertDialog`, which needs libadwaita 1.5. They open inside the window and have no icons, so information, warnings and errors look the same.
+- The file picker is the desktop's own when there's a desktop portal, and GTK's otherwise. Ctrl+Q in it does nothing, but closing the app's window still quits.
+- GTK's file picker asks about replacing the name as it was typed. When the backend adds an extension, it asks again about the full name.
+- On X11 the clipboard's text goes away with the app unless a clipboard manager is running.
 
 ## Windows
 
