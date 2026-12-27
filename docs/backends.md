@@ -36,8 +36,6 @@ Alerts, pickers, the clipboard and links are requests. The app asks in `update`,
 - **Line endings.** Windows keeps `\r\n` on the clipboard. Apps see `\n`.
 - **Opening files.** Check that the file exists first. `ShellExecute` searches for a bare name and runs what it finds.
 
-The Windows backend ends with stand-ins that answer 0 to everything.
-
 ## Toolchain
 
 What I know about Blood 0.0.22:
@@ -88,6 +86,9 @@ curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/
 - Win32 controls can't draw on a transparent window. `paint_on_glass` has each control draw itself on black and on white, and works out the transparency from the difference.
 - Glass needs Windows 11 22H2. Windows shows a flat colour instead when transparency is off, the window is inactive or there's no graphics card. Text fields and lists stay solid.
 - Windows allows 10,000 controls per app, so a list tops out at a few thousand rows.
+- The dialogs block, so `bn_wait` starts them. Closing the window while one is open sets a timer that closes whatever dialog is on top until none is left.
+- Alerts are task dialogs. They stay light in dark mode, and a destructive button looks like the others. `TaskDialogIndirect` is looked up while running, because a program that links to it won't start with the manifest Blood writes.
+- The file pickers do follow dark mode. When saving, a name with another extension gets the first allowed one added, so `note.md` becomes `note.md.txt`. When opening, a typed name with another extension is refused with a beep.
 - A program that opens a window has no console, so `println` shows nothing in the terminal.
 
 ## Test without disturbing anyone

@@ -13,6 +13,8 @@
 #include <vsstyle.h>
 #include <initguid.h>
 #include <oleacc.h>
+#include <shellapi.h>
+#include <shlobj.h>
 #include <shlwapi.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -37,6 +39,17 @@ typedef struct {
     int content, scroll, wheel;   // lists only
 } Node;
 
+// What bn_alert, bn_pick or bn_launch asked for.
+typedef struct {
+    uint32_t (*run)(void);   // does it and returns the answer; NULL once it's started
+    uint32_t kind;           // alert style, or what to pick or launch
+    wchar_t *text, *message; // an alert's title and message, a suggested name, or a target
+    wchar_t **items;         // an alert's labels, or a picker's extensions
+    size_t count, primary;
+} Request;
+
+enum { DISMISS = 1 }; // the window's timer
+
 static struct {
     HWND window, last_focus;
     HANDLE styles;
@@ -55,7 +68,10 @@ static struct {
     COLORREF back, field, text, faint, red, border;
     uint32_t card;
     HBRUSH back_brush, field_brush, card_brush, matte_brush;
-    bool matting;
+    bool matting, asking;
+    Request request;
+    char *answer;
+    size_t answer_length;
 } app;
 
 static void *grow(void *items, size_t *capacity, size_t needed, size_t size) {
@@ -754,6 +770,57 @@ static void restyle(void) {
     RedrawWindow(app.window, NULL, NULL, RDW_INVALIDATE | RDW_ERASE | RDW_FRAME | RDW_ALLCHILDREN);
 }
 
+// ---- Starting and ending requests ----
+
+// The dialogs block, and so does starting an app, so a request only gets noted down here. `bn_wait`
+// starts it.
+static void ask(Request request) {
+    free(app.answer);
+    app.answer = NULL;
+    app.answer_length = 0;
+    app.request = request;
+}
+
+static void forget_request(void) {
+    for (size_t i = 0; i < app.request.count; i++) free(app.request.items[i]);
+    free(app.request.items);
+    free(app.request.text);
+    free(app.request.message);
+    app.request = (Request){ 0 };
+}
+
+// The dialog runs a loop of its own that keeps the window alive. It can't outlast `bn_wait`, so
+// `bn_close` never finds one open.
+static void start_request(void) {
+    uint32_t (*run)(void) = app.request.run;
+    app.request.run = NULL;
+    // The window loses the focus before it hears that it's no longer active.
+    if (IsChild(app.window, GetFocus())) app.last_focus = GetFocus();
+    RedrawWindow(app.window, NULL, NULL, RDW_UPDATENOW | RDW_ALLCHILDREN);
+    app.asking = true;
+    uint32_t number = run();
+    app.asking = false;
+    KillTimer(app.window, DISMISS);
+    forget_request();
+    emit(BN_ANSWER, number);
+}
+
+static BOOL CALLBACK dismiss(HWND hwnd, LPARAM unused) {
+    wchar_t class[8];
+    if (GetAncestor(hwnd, GA_ROOTOWNER) != app.window || !IsWindowVisible(hwnd) || !IsWindowEnabled(hwnd)) return TRUE;
+    if (!GetClassNameW(hwnd, class, 8) || wcscmp(class, L"#32770")) return TRUE;
+    // A question on top of the dialog, such as whether to replace a file, can only be closed with No.
+    if (GetWindow(hwnd, GW_OWNER) != app.window) PostMessageW(hwnd, TDM_CLICK_BUTTON, IDNO, 0);
+    PostMessageW(hwnd, WM_CLOSE, 0, 0);
+    return TRUE;
+}
+
+// The dialog on top has to go first and may not be up yet, so a timer keeps at it.
+static void quit(void) {
+    emit(BN_QUIT, 0);
+    if (app.asking) SetTimer(app.window, DISMISS, 30, NULL);
+}
+
 // ---- Messages ----
 
 static Node *primary(void) {
@@ -875,8 +942,9 @@ static LRESULT CALLBACK window_proc(HWND hwnd, UINT message, WPARAM wparam, LPAR
     if (hwnd != app.window) return DefWindowProcW(hwnd, message, wparam, lparam);
     if (from_control(message, wparam, lparam, &result)) return result;
     switch (message) {
-        case WM_CLOSE: emit(BN_QUIT, 0); return 0;
-        case WM_ENDSESSION: if (wparam) emit(BN_QUIT, 0); return 0;
+        case WM_CLOSE: quit(); return 0;
+        case WM_ENDSESSION: if (wparam) quit(); return 0;
+        case WM_TIMER: EnumThreadWindows(GetCurrentThreadId(), dismiss, 0); return 0;
         case WM_ERASEBKGND:
             // Its own background is drawn in WM_PAINT. This is a control asking what's behind it.
             if (WindowFromDC((HDC)wparam) != hwnd) draw_background((HDC)wparam);
@@ -1160,6 +1228,10 @@ void bn_focus(uint32_t id) {
 void bn_wait(BNEvent *event) {
     if (app.needs_layout) layout();
     while (!app.event_count) {
+        if (app.request.run) {
+            start_request();
+            continue;
+        }
         MSG message;
         if (GetMessageW(&message, NULL, 0, 0) <= 0) {
             *event = (BNEvent){ BN_QUIT, 0 };
@@ -1205,6 +1277,8 @@ void bn_close(void) {
     }
     free(app.nodes);
     free(app.events);
+    forget_request();
+    free(app.answer);
     HGDIOBJ owned[] = { app.body, app.title, app.back_brush, app.field_brush, app.card_brush };
     for (size_t i = 0; i < sizeof owned / sizeof *owned; i++) DeleteObject(owned[i]);
     if (app.names) IAccPropServices_Release(app.names);
@@ -1216,11 +1290,261 @@ void bn_close(void) {
 
 // ---- Requests ----
 
-// Not written yet. Each one answers "cancelled" or "failed" at once, so the app goes on.
+static void add_answer(const wchar_t *text, int length, bool end) {
+    int size = length ? WideCharToMultiByte(CP_UTF8, 0, text, length, NULL, 0, NULL, NULL) : 0;
+    app.answer = realloc(app.answer, app.answer_length + (size_t)size + 1);
+    if (!app.answer) abort();
+    if (size) WideCharToMultiByte(CP_UTF8, 0, text, length, app.answer + app.answer_length, size, NULL, NULL);
+    app.answer_length += (size_t)size;
+    if (end) app.answer[app.answer_length++] = 0;
+}
+
+static wchar_t **split(const uint8_t *texts, size_t length, bool titles, size_t *count) {
+    wchar_t **items = NULL;
+    size_t capacity = 0;
+    *count = 0;
+    for (const uint8_t *end; length && (end = memchr(texts, 0, length)); texts = end + 1) {
+        size_t size = (size_t)(end - texts);
+        items = grow(items, &capacity, *count + 1, sizeof *items);
+        items[(*count)++] = wide(texts, size, titles);
+        length -= size + 1;
+    }
+    return items;
+}
+
+static uint32_t run_alert(void) {
+    Request *r = &app.request;
+    // Only version 6 of the common controls has it, so the program can't link to it. See bn_open.
+    HMODULE controls = LoadLibraryW(L"comctl32.dll");
+    HRESULT (WINAPI *show)(const TASKDIALOGCONFIG *, int *, int *, BOOL *) = controls ? (void *)GetProcAddress(controls, "TaskDialogIndirect") : NULL;
+    TASKDIALOG_BUTTON *buttons = calloc(r->count + 1, sizeof *buttons);
+    if (!buttons) abort();
+    enum { FIRST = 100 };
+    TASKDIALOGCONFIG config = { .cbSize = sizeof config, .hwndParent = app.window };
+    for (size_t i = 0; i < r->count; i++) {
+        size_t label = (i + 1) % r->count; // Cancel comes last
+        buttons[i] = (TASKDIALOG_BUTTON){ label ? FIRST + (int)label : IDCANCEL, r->items[label] };
+        if (label == r->primary) config.nDefaultButton = buttons[i].nButtonID;
+    }
+    wchar_t *caption = text_of(app.window);
+    config.dwFlags = TDF_ALLOW_DIALOG_CANCELLATION | TDF_POSITION_RELATIVE_TO_WINDOW | TDF_SIZE_TO_CONTENT;
+    config.pszWindowTitle = caption;
+    config.pszMainIcon = r->kind == BN_ERROR ? TD_ERROR_ICON : r->kind == BN_WARNING ? TD_WARNING_ICON : TD_INFORMATION_ICON;
+    config.pszMainInstruction = r->text;
+    config.pszContent = *r->message ? r->message : NULL;
+    config.cButtons = (UINT)r->count;
+    config.pButtons = buttons;
+    int pressed = 0;
+    if (!show || FAILED(show(&config, &pressed, NULL, NULL))) pressed = 0;
+    free(caption);
+    free(buttons);
+    if (controls) FreeLibrary(controls);
+    return pressed > FIRST ? (uint32_t)(pressed - FIRST) : 0;
+}
+
 void bn_alert(uint32_t style, const uint8_t *title, size_t title_length, const uint8_t *message, size_t message_length,
-              const uint8_t *labels, size_t labels_length, const uint32_t *roles, size_t count) { emit(BN_ANSWER, 0); }
-void bn_pick(uint32_t kind, const uint8_t *name, size_t name_length, const uint8_t *extensions, size_t extensions_length) { emit(BN_ANSWER, 0); }
-void bn_write_clipboard(const uint8_t *text, size_t length) {}
-void bn_read_clipboard(void) { emit(BN_ANSWER, 0); }
-void bn_launch(uint32_t kind, const uint8_t *target, size_t length) { emit(BN_ANSWER, 0); }
-size_t bn_read_answer(uint8_t *buffer, size_t capacity) { return 0; }
+              const uint8_t *labels, size_t labels_length, const uint32_t *roles, size_t count) {
+    Request request = { .run = run_alert, .kind = style, .text = wide(title, title_length, false), .message = wide(message, message_length, false) };
+    request.items = split(labels, labels_length, true, &request.count);
+    for (size_t i = 0; i < count; i++) if (roles[i] == 1) request.primary = i;
+    ask(request);
+}
+
+static wchar_t *path_of(IShellItem *item) {
+    wchar_t *path = NULL;
+    if (item) IShellItem_GetDisplayName(item, SIGDN_FILESYSPATH, &path);
+    return path;
+}
+
+static bool allowed(const wchar_t *path) {
+    int length = (int)wcslen(path);
+    for (size_t i = 0; i < app.request.count; i++) {
+        int size = (int)wcslen(app.request.items[i]), at = length - size;
+        if (at > 0 && path[at - 1] == L'.' && CompareStringOrdinal(path + at, size, app.request.items[i], size, TRUE) == CSTR_EQUAL) return true;
+    }
+    return false;
+}
+
+static HRESULT STDMETHODCALLTYPE events_query(IFileDialogEvents *self, REFIID id, void **out) {
+    bool known = IsEqualIID(id, &IID_IUnknown) || IsEqualIID(id, &IID_IFileDialogEvents);
+    *out = known ? self : NULL;
+    return known ? S_OK : E_NOINTERFACE;
+}
+static ULONG STDMETHODCALLTYPE events_count(IFileDialogEvents *self) { return 1; }
+
+// The dialog hides files with other extensions, but still takes one whose name is typed.
+static HRESULT STDMETHODCALLTYPE events_ok(IFileDialogEvents *self, IFileDialog *dialog) {
+    IFileOpenDialog *open = NULL;
+    IShellItemArray *items = NULL;
+    DWORD count = 0;
+    bool fine = SUCCEEDED(IFileDialog_QueryInterface(dialog, &IID_IFileOpenDialog, (void **)&open))
+        && SUCCEEDED(IFileOpenDialog_GetResults(open, &items)) && SUCCEEDED(IShellItemArray_GetCount(items, &count));
+    for (DWORD i = 0; fine && i < count; i++) {
+        IShellItem *item = NULL;
+        IShellItemArray_GetItemAt(items, i, &item);
+        wchar_t *path = path_of(item);
+        fine = path && allowed(path);
+        CoTaskMemFree(path);
+        if (item) IShellItem_Release(item);
+    }
+    if (items) IShellItemArray_Release(items);
+    if (open) IFileOpenDialog_Release(open);
+    if (!fine) MessageBeep(MB_ICONWARNING);
+    return fine ? S_OK : S_FALSE;
+}
+static HRESULT STDMETHODCALLTYPE events_folder(IFileDialogEvents *self, IFileDialog *dialog, IShellItem *folder) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE events_change(IFileDialogEvents *self, IFileDialog *dialog) { return S_OK; }
+static HRESULT STDMETHODCALLTYPE events_sharing(IFileDialogEvents *self, IFileDialog *dialog, IShellItem *item, FDE_SHAREVIOLATION_RESPONSE *out) { return E_NOTIMPL; }
+static HRESULT STDMETHODCALLTYPE events_replace(IFileDialogEvents *self, IFileDialog *dialog, IShellItem *item, FDE_OVERWRITE_RESPONSE *out) { return E_NOTIMPL; }
+
+static IFileDialogEventsVtbl events_table = {
+    .QueryInterface = events_query, .AddRef = events_count, .Release = events_count,
+    .OnFileOk = events_ok, .OnFolderChanging = events_folder, .OnFolderChange = events_change, .OnSelectionChange = events_change,
+    .OnShareViolation = events_sharing, .OnTypeChange = events_change, .OnOverwrite = events_replace,
+};
+static IFileDialogEvents picker_events = { &events_table };
+
+static void limit_picker(IFileDialog *dialog) {
+    size_t length = 1;
+    for (size_t i = 0; i < app.request.count; i++) length += wcslen(app.request.items[i]) + 4;
+    wchar_t *pattern = calloc(length, sizeof *pattern);
+    if (!pattern) abort();
+    for (size_t i = 0; i < app.request.count; i++) {
+        wcscat(pattern, i ? L";*." : L"*.");
+        wcscat(pattern, app.request.items[i]);
+    }
+    COMDLG_FILTERSPEC filter = { pattern, pattern };
+    IFileDialog_SetFileTypes(dialog, 1, &filter);
+    free(pattern);
+}
+
+static void add_path(IShellItem *item) {
+    wchar_t *path = path_of(item);
+    if (path) add_answer(path, (int)wcslen(path), true);
+    CoTaskMemFree(path);
+    if (item) IShellItem_Release(item);
+}
+
+static uint32_t run_picker(void) {
+    Request *r = &app.request;
+    bool save = r->kind == BN_PICK_SAVE;
+    IFileDialog *dialog = NULL;
+    if (FAILED(CoCreateInstance(save ? &CLSID_FileSaveDialog : &CLSID_FileOpenDialog, NULL, CLSCTX_INPROC_SERVER,
+                                save ? &IID_IFileSaveDialog : &IID_IFileOpenDialog, (void **)&dialog))) return 0;
+    FILEOPENDIALOGOPTIONS options = 0;
+    IFileDialog_GetOptions(dialog, &options);
+    options |= FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR | FOS_PATHMUSTEXIST;
+    if (save) options |= FOS_OVERWRITEPROMPT | (r->count ? FOS_STRICTFILETYPES : 0);
+    else options |= FOS_FILEMUSTEXIST;
+    if (r->kind == BN_PICK_FILES) options |= FOS_ALLOWMULTISELECT;
+    if (r->kind == BN_PICK_FOLDER) options |= FOS_PICKFOLDERS;
+    IFileDialog_SetOptions(dialog, options);
+    if (r->count) limit_picker(dialog);
+    if (r->count && save) IFileDialog_SetDefaultExtension(dialog, r->items[0]);
+    if (save) IFileDialog_SetFileName(dialog, r->text);
+    DWORD cookie = 0;
+    if (r->count && !save) IFileDialog_Advise(dialog, &picker_events, &cookie);
+
+    IShellItem *item = NULL;
+    IShellItemArray *items = NULL;
+    DWORD count = 0;
+    if (FAILED(IFileDialog_Show(dialog, app.window))) {
+        // Cancelled, or it couldn't be shown.
+    } else if (save) {
+        if (SUCCEEDED(IFileDialog_GetResult(dialog, &item))) add_path(item);
+    } else if (SUCCEEDED(IFileOpenDialog_GetResults((IFileOpenDialog *)dialog, &items))) {
+        IShellItemArray_GetCount(items, &count);
+        for (DWORD i = 0; i < count; i++) if (SUCCEEDED(IShellItemArray_GetItemAt(items, i, &item))) add_path(item);
+        IShellItemArray_Release(items);
+    }
+    if (cookie) IFileDialog_Unadvise(dialog, cookie);
+    IFileDialog_Release(dialog);
+    return app.answer_length > 0;
+}
+
+void bn_pick(uint32_t kind, const uint8_t *name, size_t name_length, const uint8_t *extensions, size_t extensions_length) {
+    Request request = { .run = run_picker, .kind = kind, .text = wide(name, name_length, false) };
+    request.items = split(extensions, extensions_length, false, &request.count);
+    ask(request);
+}
+
+// Another program may be using it for a moment.
+static bool open_clipboard(void) {
+    for (int i = 0; i < 10; i++) {
+        if (OpenClipboard(app.window)) return true;
+        Sleep(10);
+    }
+    return false;
+}
+
+void bn_write_clipboard(const uint8_t *text, size_t length) {
+    wchar_t *value = wide(text, length, false);
+    size_t size = wcslen(value), at = 0;
+    HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, (size * 2 + 1) * sizeof *value);
+    wchar_t *out = memory ? GlobalLock(memory) : NULL;
+    if (!out) abort();
+    for (size_t i = 0; i < size; i++) {
+        if (value[i] == L'\n' && (!i || value[i - 1] != L'\r')) out[at++] = L'\r';
+        out[at++] = value[i];
+    }
+    out[at] = 0;
+    GlobalUnlock(memory);
+    free(value);
+    if (open_clipboard()) {
+        EmptyClipboard();
+        if (SetClipboardData(CF_UNICODETEXT, memory)) memory = NULL; // Windows owns it now
+        CloseClipboard();
+    }
+    if (memory) GlobalFree(memory);
+}
+
+void bn_read_clipboard(void) {
+    ask((Request){ 0 });
+    uint32_t found = 0;
+    if (open_clipboard()) {
+        HANDLE memory = GetClipboardData(CF_UNICODETEXT);
+        const wchar_t *text = memory ? GlobalLock(memory) : NULL;
+        if (text) {
+            size_t length = wcsnlen(text, GlobalSize(memory) / sizeof *text), size = 0;
+            wchar_t *lines = calloc(length + 1, sizeof *lines);
+            if (!lines) abort();
+            for (size_t i = 0; i < length; i++)
+                if (text[i] != L'\r' || i + 1 == length || text[i + 1] != L'\n') lines[size++] = text[i];
+            add_answer(lines, (int)size, false);
+            free(lines);
+            GlobalUnlock(memory);
+            found = 1;
+        }
+        CloseClipboard();
+    }
+    emit(BN_ANSWER, found);
+}
+
+static uint32_t run_launch(void) {
+    SHELLEXECUTEINFOW info = { .cbSize = sizeof info, .fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI, .hwnd = app.window, .nShow = SW_SHOWNORMAL };
+    if (app.request.kind == BN_LAUNCH_URL) {
+        info.lpFile = app.request.text;
+        return ShellExecuteExW(&info) != 0;
+    }
+    // Given a name, Windows searches for a program to match. An item is that file and nothing else,
+    // and there isn't one for a file that doesn't exist.
+    DWORD size = GetFullPathNameW(app.request.text, 0, NULL, NULL);
+    wchar_t *path = calloc((size_t)size + 1, sizeof *path);
+    if (!path) abort();
+    if (size && GetFullPathNameW(app.request.text, size, path, NULL)) info.lpIDList = ILCreateFromPathW(path);
+    free(path);
+    if (!info.lpIDList) return 0;
+    info.fMask |= SEE_MASK_IDLIST;
+    BOOL opened = ShellExecuteExW(&info);
+    ILFree(info.lpIDList);
+    return opened != 0;
+}
+
+void bn_launch(uint32_t kind, const uint8_t *target, size_t length) {
+    ask((Request){ .run = run_launch, .kind = kind, .text = wide(target, length, false) });
+}
+
+size_t bn_read_answer(uint8_t *buffer, size_t capacity) {
+    if (app.answer_length && app.answer_length <= capacity) memcpy(buffer, app.answer, app.answer_length);
+    return app.answer_length;
+}

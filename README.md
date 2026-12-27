@@ -102,9 +102,7 @@ Alerts, confirmations, file pickers, the clipboard and opening links go through 
 |---|---|---|---|
 | macOS (Apple silicon) | AppKit | work | work |
 | Linux (x86-64) | GTK 4 with libadwaita 1.5 or later | work on X11 and Wayland | work, tested on X11 |
-| Windows (x86-64) | Win32 common controls | work, tested on Windows Server 2025 | not yet |
-
-Where it says "not yet", no dialog appears and the app gets the same answer as if the user had cancelled. So on Windows, Clear Completed in Tasks does nothing for now.
+| Windows (x86-64) | Win32 common controls | work, tested on Windows Server 2025 | work, tested on Windows Server 2025 |
 
 ## The code
 
