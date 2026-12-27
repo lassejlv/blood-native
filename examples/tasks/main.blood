@@ -1,0 +1,89 @@
+namespace tasks
+
+pub struct Task { id: u64, title: str, done: bool = false }
+
+pub struct State {
+    tasks: Vec<Task>
+    draft: str = ""
+    hide_done: bool = false
+    glass: bool = true
+    next_id: u64 = 1
+}
+
+pub enum Msg {
+    Draft(str)
+    Add
+    Done { id: u64, done: bool }
+    Remove(u64)
+    HideDone(bool)
+    Glass(bool)
+    ClearDone
+}
+
+pub fn view(s: State, mut v: native.View<Msg>) {
+    let left = [t.id for t in s.tasks if !t.done].len()
+    v.window_glass(s.glass)
+    v.row { mut v =>
+        v.label_with("Today", .Title)
+        v.spacer()
+        v.checkbox("Glass", s.glass) { on => .Glass(on) }
+    }
+    v.row { mut v =>
+        v.key("draft")
+        v.text_field(s.draft, native.TextField { placeholder: "New task" }) { move text => .Draft(text) }
+        v.button_with("Add", native.Button { role: .Primary, glass: s.glass, enabled: !s.draft.trim().is_empty() }, .Add)
+    }
+    v.list { mut v =>
+        for t in s.tasks {
+            if t.done && s.hide_done { continue }
+            v.key("${t.id}")
+            v.row { mut v =>
+                v.checkbox(t.title, t.done) { done => .Done { id: t.id, done } }
+                v.spacer()
+                v.button_with("Remove", native.Button { role: .Destructive, quiet: true }, .Remove(t.id))
+            }
+        }
+    }
+    v.row { mut v =>
+        v.label_with(if left == 1 { "1 task left" } else { "$left tasks left" }, .Secondary)
+        v.spacer()
+        v.checkbox("Hide completed", s.hide_done) { on => .HideDone(on) }
+        v.button_with("Clear Completed", native.Button { role: .Destructive, glass: s.glass, enabled: left < s.tasks.len() }, .ClearDone)
+    }
+}
+
+pub fn update(mut s: State, move msg: Msg, mut commands: native.Commands) {
+    match move msg {
+        .Draft(text) => s.draft = text
+        .Add => {
+            let title = s.draft.trim()
+            if title.is_empty() { return }
+            s.tasks.push(Task { id: s.next_id, title })
+            s.next_id += 1
+            s.draft = ""
+            commands.focus("draft")
+        }
+        .Done { id, done } => for t in mut s.tasks { if t.id == id { t.done = done } }
+        .Remove(id) => s.tasks.retain { t => t.id != id }
+        .HideDone(on) => s.hide_done = on
+        .Glass(on) => s.glass = on
+        .ClearDone => s.tasks.retain { t => !t.done }
+    }
+}
+
+pub fn start() -> State {
+    State {
+        tasks: [
+            Task { id: 1, title: "Water the plants" },
+            Task { id: 2, title: "Reply to Freja", done: true },
+            Task { id: 3, title: "Book train tickets to Aarhus" },
+        ]
+        next_id: 4
+    }
+}
+
+pub fn main() -> u8 {
+    provide { native.Platform } {
+        native.run(native.Window { title: "Tasks", width: 460, height: 420 }, start(), view, update)
+    }
+}

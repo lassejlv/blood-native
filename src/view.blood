@@ -1,0 +1,161 @@
+namespace native
+
+/// Layout of a column or a row, in points.
+@derive(Copy)
+pub struct Stack {
+    pub spacing: u32 = 8
+    pub padding: u32 = 0
+    /// Draws the group as a floating pane of glass: Liquid Glass on macOS 26 and later. Give it some
+    /// padding.
+    pub glass: bool = false
+}
+
+@derive(Copy)
+pub struct Button {
+    pub enabled: bool = true
+    pub role: Role = .Normal
+    /// Drawn without a frame, for actions repeated on every row of a list.
+    pub quiet: bool = false
+    /// Drawn as glass, for buttons on a glass window or pane.
+    pub glass: bool = false
+}
+
+pub struct TextField<Msg> {
+    /// Shown while the field is empty.
+    pub placeholder: str = ""
+    pub enabled: bool = true
+    /// Sent when Return is pressed in the field.
+    pub submit: Option<Msg> = .None
+}
+
+/// What the user did to one control, on its way to the message the app gave that control.
+priv struct Reaction {
+    index: u64
+    submit: bool = false
+    text: str = ""
+    checked: bool = false
+}
+
+/// Describes the window. The app's view function runs once to draw, and once more for each event:
+/// Blood can't store closures, so that second pass is what calls `{ move text => Msg.Typed(text) }` on
+/// the control the user touched. A view must therefore only read the state.
+pub struct View<Msg> {
+    priv nodes: Vec<Node>
+    priv parent: u64 = 0
+    priv next_key: str = ""
+    priv reaction: Option<Reaction> = .None
+    priv reply: Option<Msg> = .None
+}
+
+priv fn drawing<Msg>(root: Stack) -> View<Msg> {
+    let top = Node { kind: .Column, parent: 0, spacing: root.spacing, padding: root.padding }
+    View { nodes: [move top] }
+}
+
+priv fn reacting<Msg>(root: Stack, move reaction: Reaction) -> View<Msg> {
+    let v = drawing<Msg>(root)
+    v.reaction = .Some(move reaction)
+    v
+}
+
+priv fn View.add<Msg>(mut v: View<Msg>, move node: Node) -> u64 {
+    let n = move node
+    n.parent = v.parent
+    n.key = std.mem.take(mut v.next_key)
+    v.nodes.push(move n)
+    v.nodes.len() - 1
+}
+
+/// True when this pass is delivering an event to the control at `index`.
+priv fn View.is_target<Msg>(v: View<Msg>, index: u64) -> bool {
+    if v.reaction is .Some(r) { r.index == index } else { false }
+}
+
+/// Names the next control. Give each row of a list a key that belongs to its data, so rows keep
+/// their native controls when others come and go. `Commands.focus` finds a control by its key.
+pub fn View.key<Msg>(mut v: View<Msg>, key: str) { v.next_key = key.clone() }
+
+/// Makes the window's background glass, with the desktop showing through softly. It's solid where
+/// the platform has no such material and for people who turned transparency off.
+pub fn View.window_glass<Msg>(mut v: View<Msg>, on: bool) { v.nodes[0].glass = on }
+
+/// Stacks its children from top to bottom.
+pub fn View.column<Msg>(mut v: View<Msg>, body: |mut View<Msg>| -> ()) {
+    let outer = v.enter(Node { kind: .Column, parent: 0, spacing: Stack {}.spacing })
+    body(mut v)
+    v.parent = outer
+}
+
+pub fn View.column_with<Msg>(mut v: View<Msg>, stack: Stack, body: |mut View<Msg>| -> ()) {
+    let outer = v.enter(Node { kind: .Column, parent: 0, spacing: stack.spacing, padding: stack.padding, glass: stack.glass })
+    body(mut v)
+    v.parent = outer
+}
+
+/// Lines its children up from left to right, centred on each other.
+pub fn View.row<Msg>(mut v: View<Msg>, body: |mut View<Msg>| -> ()) {
+    let outer = v.enter(Node { kind: .Row, parent: 0, spacing: Stack {}.spacing })
+    body(mut v)
+    v.parent = outer
+}
+
+pub fn View.row_with<Msg>(mut v: View<Msg>, stack: Stack, body: |mut View<Msg>| -> ()) {
+    let outer = v.enter(Node { kind: .Row, parent: 0, spacing: stack.spacing, padding: stack.padding, glass: stack.glass })
+    body(mut v)
+    v.parent = outer
+}
+
+/// A scrolling list. Each child is one row, usually a `row`, and takes up the space that's left in
+/// the window.
+pub fn View.list<Msg>(mut v: View<Msg>, body: |mut View<Msg>| -> ()) {
+    let outer = v.enter(Node { kind: .List, parent: 0 })
+    body(mut v)
+    v.parent = outer
+}
+
+/// Adds a container and makes it the parent of what follows. Returns the parent to go back to.
+priv fn View.enter<Msg>(mut v: View<Msg>, move node: Node) -> u64 {
+    let outer = v.parent
+    v.parent = v.add(move node)
+    outer
+}
+
+/// Empty space that pushes its siblings apart.
+pub fn View.spacer<Msg>(mut v: View<Msg>) {
+    let _ = v.add(Node { kind: .Spacer, parent: 0 })
+}
+
+/// One line of text, cut short with an ellipsis when it doesn't fit.
+pub fn View.label<Msg>(mut v: View<Msg>, text: str) { v.label_with(text, .Body) }
+
+pub fn View.label_with<Msg>(mut v: View<Msg>, text: str, look: Look) {
+    let _ = v.add(Node { kind: .Label, parent: 0, text: text.clone(), look })
+}
+
+/// A push button that sends `message`.
+pub fn View.button<Msg>(mut v: View<Msg>, title: str, move message: Msg) {
+    v.button_with(title, Button {}, move message)
+}
+
+pub fn View.button_with<Msg>(mut v: View<Msg>, title: str, button: Button, move message: Msg) {
+    let Button { enabled, role, quiet, glass } = button
+    let index = v.add(Node { kind: .Button, parent: 0, text: title.clone(), enabled, role, quiet, glass })
+    if v.is_target(index) { v.reply = .Some(move message) }
+}
+
+/// A single-line text field showing `value`. `change` turns what the user typed into a message.
+pub fn View.text_field<Msg>(mut v: View<Msg>, value: str, move field: TextField<Msg>, change: |move str| -> Msg) {
+    let TextField { placeholder, enabled, submit } = move field
+    let index = v.add(Node { kind: .TextField, parent: 0, text: value.clone(), hint: move placeholder, enabled, submits: submit is .Some(_) })
+    if !v.is_target(index) { return }
+    let .Some(reaction) = std.mem.replace(mut v.reaction, .None) else { return }
+    v.reply = if reaction.submit { move submit } else { .Some(change(reaction.text.clone())) }
+}
+
+/// A checkbox. `change` turns its new state into a message.
+pub fn View.checkbox<Msg>(mut v: View<Msg>, title: str, checked: bool, change: |bool| -> Msg) {
+    let index = v.add(Node { kind: .Checkbox, parent: 0, text: title.clone(), checked })
+    if !v.is_target(index) { return }
+    let .Some(reaction) = std.mem.replace(mut v.reaction, .None) else { return }
+    v.reply = .Some(change(reaction.checked))
+}

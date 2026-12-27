@@ -1,0 +1,48 @@
+namespace native
+
+@derive(Eq, Show)
+priv enum Msg { Draft(str), Add, Send, Flip(bool), Remove(u64) }
+
+priv fn view(rows: Vec<u64>, mut v: View<Msg>) {
+    v.key("draft")
+    v.text_field("old", TextField { submit: .Some(.Send) }) { move text => .Draft(text) }
+    v.button_with("Add", Button { role: .Primary }, .Add)
+    v.checkbox("On", false) { on => .Flip(on) }
+    v.list { mut v =>
+        for id in rows { v.row { mut v => v.button("Remove", .Remove(id)) } }
+    }
+}
+
+priv fn reply(move reaction: Reaction) -> Option<Msg> {
+    let v = reacting<Msg>(Stack {}, move reaction)
+    view([7, 8], mut v)
+    std.mem.replace(mut v.reply, .None)
+}
+
+test "each control answers with its own message" {
+    assert reply(Reaction { index: 1, text: "milk" }) == .Some(.Draft("milk"))
+    assert reply(Reaction { index: 1, submit: true }) == .Some(.Send)
+    assert reply(Reaction { index: 2 }) == .Some(.Add)
+    assert reply(Reaction { index: 3, checked: true }) == .Some(.Flip(true))
+    assert reply(Reaction { index: 6 }) == .Some(.Remove(7))
+    assert reply(Reaction { index: 8 }) == .Some(.Remove(8))
+}
+
+test "a container and a missing control answer nothing" {
+    assert reply(Reaction { index: 4 }) is .None
+    assert reply(Reaction { index: 99 }) is .None
+}
+
+test "controls are found by key, native id and role" {
+    let v = drawing<Msg>(Stack {})
+    view([7], mut v)
+    let nodes = std.mem.take(mut v.nodes)
+    let last: u32 = 0
+    let _ = reconcile([], mut nodes, mut last)
+    assert find_key(nodes, "draft") == .Some(nodes[1].id)
+    assert find_key(nodes, "") is .None
+    assert find_id(nodes, nodes[2].id) == .Some(2)
+    assert find_primary(nodes) == .Some(2)
+    nodes[2].enabled = false
+    assert find_primary(nodes) is .None
+}

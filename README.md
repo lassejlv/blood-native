@@ -1,0 +1,81 @@
+# blood-native
+
+I wanted to write a desktop app once in [Blood](https://github.com/anomalyco/blood) and have it look like it belongs on every computer. So this draws nothing itself: you describe the window, and each platform fills it with its own controls. On a Mac those are real AppKit buttons, fields and lists, with Liquid Glass if you want it.
+
+![The Tasks example on macOS](docs/tasks.png)
+
+> It's an early prototype, and only macOS works so far.
+
+## Try it
+
+You need [Blood](https://github.com/anomalyco/blood) and Xcode Command Line Tools 26 or later.
+
+```sh
+git clone https://github.com/lassejlv/blood-native
+cd blood-native
+blood build tasks.main -o tasks
+./tasks
+```
+
+## Write an app
+
+Add it to your `package.blood`, then run `blood pkg lock`:
+
+```blood
+Package {
+    name: "counter"
+    toolchain: "0.0.22"
+    entry: "counter.main"
+    deps: [
+        Dep {
+            name: "native"
+            source: .Git { url: "https://github.com/lassejlv/blood-native.git", branch: "main" }
+            allow_ffi: true
+        }
+    ]
+}
+```
+
+An app is a state, a view of it, and an update for each message:
+
+```blood
+namespace counter
+
+pub enum Msg { Add }
+
+pub struct State { count: u64 = 0 }
+
+fn view(s: State, mut v: native.View<Msg>) {
+    v.window_glass(true)
+    v.label("Count: ${s.count}")
+    v.button("Add", .Add)
+}
+
+fn update(mut s: State, move msg: Msg, mut _commands: native.Commands) {
+    match msg { .Add => s.count += 1 }
+}
+
+pub fn main() -> u8 {
+    provide { native.Platform } {
+        native.run(native.Window { title: "Counter" }, State {}, view, update)
+    }
+}
+```
+
+`blood build` picks the controls for the target. The [guide](docs/guide.md) lists what you can put in a window.
+
+## Platforms
+
+| | Controls | Status |
+|---|---|---|
+| macOS (Apple silicon) | AppKit | works |
+| Linux | GTK 4 | not yet, the build stops and says so |
+| Windows | Win32 or WinUI | not yet, the build stops and says so |
+
+## The code
+
+- `src/` is the shared part, all Blood
+- `backends/` has one folder per platform, behind [one small C header](backends/backend.h)
+- `examples/tasks/` is the app in the picture
+
+To add a control or a platform, read [docs/backends.md](docs/backends.md).

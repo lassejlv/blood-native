@@ -1,0 +1,67 @@
+namespace native
+
+/// The controls a backend can create. The codes are part of the C interface in
+/// `backends/backend.h`.
+@derive(Copy, Eq, Hash, Show)
+pub enum Kind { Column, Row, Spacer, Label, Button, TextField, Checkbox, List }
+
+priv fn kind_code(k: Kind) -> u32 {
+    match k {
+        .Column => 1
+        .Row => 2
+        .Spacer => 3
+        .Label => 4
+        .Button => 5
+        .TextField => 6
+        .Checkbox => 7
+        .List => 8
+    }
+}
+
+/// A property of a control. `Text` and `Hint` hold text, the rest hold a number.
+@derive(Copy, Eq, Show)
+pub enum Property { Text, Hint, Enabled, Checked, Look, Role, Quiet, Glass, Spacing, Padding }
+
+priv fn property_code(p: Property) -> u32 {
+    match p {
+        .Text => 1
+        .Hint => 2
+        .Enabled => 3
+        .Checked => 4
+        .Look => 5
+        .Role => 6
+        .Quiet => 7
+        .Glass => 8
+        .Spacing => 9
+        .Padding => 10
+    }
+}
+
+@repr(C)
+@derive(Copy, Eq, Show)
+pub struct Event {
+    kind: u32
+    id: u32
+}
+
+priv fn EVENT_QUIT() -> u32 { 1 }
+priv fn EVENT_PRESS() -> u32 { 2 }
+priv fn EVENT_CHANGE() -> u32 { 3 }
+priv fn EVENT_SUBMIT() -> u32 { 4 }
+
+/// The native backend the build target selected. `backends/backend.h` documents each call. Apps
+/// only name it in `main`: `provide { native.Platform } { .. }`.
+pub extern service Platform {
+    fn open(title: [u8], width: u32, height: u32) -> u32 = "bn_open"
+    fn create(id: u32, kind: u32) = "bn_create"
+    fn set_text(id: u32, property: u32, text: [u8]) = "bn_set_text"
+    fn set_number(id: u32, property: u32, value: u32) = "bn_set_number"
+    fn place(parent: u32, id: u32, index: u32) = "bn_place"
+    fn remove(id: u32) = "bn_remove"
+    fn show() = "bn_show"
+    fn focus(id: u32) = "bn_focus"
+    fn wait(mut event: Event) = "bn_wait"
+    fn read_text(id: u32, mut buffer: [u8]) -> u64 = "bn_read_text"
+    fn read_checked(id: u32) -> u32 = "bn_read_checked"
+    fn close() = "bn_close"
+}

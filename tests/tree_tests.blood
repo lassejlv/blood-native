@@ -1,0 +1,95 @@
+namespace native
+
+priv fn screen(rows: [str], value: str) -> Vec<Node> {
+    let v = drawing<u32>(Stack {})
+    v.row { mut v =>
+        v.key("draft")
+        v.text_field(value, TextField {}) { move _ => 0 }
+        v.button("Add", 1)
+    }
+    v.list { mut v =>
+        for r in rows {
+            v.key(r)
+            v.row { mut v => v.label(r) }
+        }
+    }
+    std.mem.take(mut v.nodes)
+}
+
+/// Plays changes back into nested text, the way a backend builds its views.
+priv struct Replay { children: Map<u32, Vec<u32>>, texts: Map<u32, str> }
+
+priv fn replay(mut r: Replay, changes: Vec<Change>) {
+    for c in changes {
+        match c {
+            .Create { id, .. } => r.texts.insert(id, "")
+            .Text { id, text, .. } => r.texts.insert(id, text.clone())
+            .Number { .. } => {}
+            .Remove { id } => {
+                let _ = r.texts.remove(id)
+                for parent in r.children.keys_view().to_vec() {
+                    let list = r.children.remove(parent) ?? []
+                    list.retain { x => x != id }
+                    r.children.insert(parent, move list)
+                }
+            }
+            .Place { parent, id, index } => {
+                let list = r.children.remove(parent) ?? []
+                list.retain { x => x != id }
+                list.insert(index.to_u64(), id) catch { std.NotFound {} => assert false }
+                r.children.insert(parent, move list)
+            }
+        }
+    }
+}
+
+priv fn row_texts(r: Replay, nodes: Vec<Node>) -> str {
+    let out = ""
+    for n in nodes {
+        if n.kind != .List { continue }
+        for row in r.children.get(n.id) ?? [] {
+            for label in r.children.get(row) ?? [] { out.push(r.texts.get(label) ?? "?") }
+        }
+    }
+    out
+}
+
+test "an unchanged view changes nothing" {
+    let last: u32 = 0
+    let a = screen(["a", "b"], "hi")
+    assert !reconcile([], mut a, mut last).is_empty()
+    let b = screen(["a", "b"], "hi")
+    assert reconcile(a, mut b, mut last).is_empty()
+}
+
+test "a new row leaves the other controls alone" {
+    let last: u32 = 0
+    let a = screen(["a", "c"], "hi")
+    let _ = reconcile([], mut a, mut last)
+    let b = screen(["a", "b", "c"], "hi")
+    let before = last
+    let changes = reconcile(a, mut b, mut last)
+    assert last == before + 2
+    for c in changes {
+        match c {
+            .Create { id, .. } | .Text { id, .. } | .Number { id, .. } | .Remove { id } | .Place { id, .. } => assert id > before
+        }
+    }
+}
+
+test "replaying the changes gives the rows in order" (seed: u64) {
+    let random = std.tape.fresh(seed)
+    let names: Vec<str> = ["a", "b", "c", "d", "e", "f", "a"]
+    let last: u32 = 0
+    let shown: Vec<Node> = []
+    let r = Replay { children: Map.new(), texts: Map.new() }
+    for _ in 0..30 {
+        let rows: Vec<str> = []
+        for _ in 0..random.pick(7) { rows.push(names[random.pick(7)].clone()) }
+        let next = screen(rows, "")
+        replay(mut r, reconcile(shown, mut next, mut last))
+        shown = move next
+        assert row_texts(r, shown) == std.text.join(rows, "")
+        assert r.texts.len() == shown.len()
+    }
+}

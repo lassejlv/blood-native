@@ -1,0 +1,119 @@
+namespace native
+
+/// The app's window. Sizes are in points.
+pub struct Window {
+    pub title: str
+    pub width: u32 = 480
+    pub height: u32 = 360
+    pub spacing: u32 = 12
+    pub padding: u32 = 20
+}
+
+/// Things `update` can ask for besides changing the state.
+pub struct Commands {
+    priv quitting: bool = false
+    priv focusing: str = ""
+}
+
+/// For calling an app's `update` in a test.
+pub fn Commands.new() -> Commands { Commands {} }
+
+/// Closes the window and returns from `run`.
+pub fn Commands.quit(mut c: Commands) { c.quitting = true }
+
+/// Moves the keyboard focus to the control with this key.
+pub fn Commands.focus(mut c: Commands, key: str) { c.focusing = key.clone() }
+
+priv fn find_id(nodes: Vec<Node>, id: u32) -> Option<u64> {
+    for i in 0..nodes.len() { if nodes[i].id == id { return .Some(i) } }
+    .None
+}
+
+priv fn find_key(nodes: Vec<Node>, key: str) -> Option<u32> {
+    if key.is_empty() { return .None }
+    for n in nodes { if n.key == key { return .Some(n.id) } }
+    .None
+}
+
+/// Return in a field without a `submit` message presses the default button, as it does everywhere
+/// else in the window.
+priv fn find_primary(nodes: Vec<Node>) -> Option<u64> {
+    for i in 0..nodes.len() { if nodes[i].role == .Primary && nodes[i].enabled { return .Some(i) } }
+    .None
+}
+
+priv fn read_text(id: u32) -> str needs { Platform } {
+    let buffer = std.buf.filled<u8>(1024, 0)
+    loop {
+        let size = buffer.len()
+        let length = Platform.read_text(id, mut std.buf.slice_u8_mut(mut buffer, 0, size))
+        if length <= size { return std.text.from_utf8_lossy(std.buf.slice_u8(buffer, 0, length)) }
+        buffer = std.buf.filled<u8>(length, 0)
+    }
+}
+
+/// Waits until the user does something to a control that's still on screen. `.None` means quit.
+/// Records the control's new value in `shown`, so a view that agrees with it changes nothing.
+priv fn next_reaction(mut shown: Vec<Node>) -> Option<Reaction> needs { Platform } {
+    loop {
+        let event = Event { kind: 0, id: 0 }
+        Platform.wait(mut event)
+        if event.kind == EVENT_QUIT() { return .None }
+        let .Some(index) = find_id(shown, event.id) else { continue }
+        if event.kind == EVENT_SUBMIT() {
+            if shown[index].submits { return .Some(Reaction { index, submit: true }) }
+            let .Some(button) = find_primary(shown) else { continue }
+            return .Some(Reaction { index: button })
+        }
+        if event.kind == EVENT_CHANGE() && shown[index].kind == .TextField {
+            let text = read_text(event.id)
+            shown[index].text = text.clone()
+            return .Some(Reaction { index, text })
+        }
+        if event.kind == EVENT_CHANGE() && shown[index].kind == .Checkbox {
+            let checked = Platform.read_checked(event.id) != 0
+            shown[index].checked = checked
+            return .Some(Reaction { index, checked })
+        }
+        if event.kind == EVENT_PRESS() { return .Some(Reaction { index }) }
+    }
+}
+
+/// Opens the window and runs the app until it quits. Returns 0, or 2 when the platform can't open
+/// a window. `view` describes the window for a state and `update` changes the state for a message.
+pub fn run<S, Msg: std.Storable>(
+    window: Window,
+    move state: S,
+    view: |S, mut View<Msg>| -> (),
+    update: |mut S, move Msg, mut Commands| -> (),
+) -> u8 needs { Platform } {
+    if Platform.open(window.title, window.width, window.height) == 0 { return 2 }
+    defer Platform.close()
+    let root = Stack { spacing: window.spacing, padding: window.padding }
+    let s = move state
+    let shown: Vec<Node> = []
+    let last_id: u32 = 0
+    let visible = false
+    let commands = Commands {}
+    let v = drawing<Msg>(root)
+    loop {
+        let reacts = v.reaction is .Some(_)
+        view(s, mut v)
+        if !reacts {
+            let nodes = std.mem.take(mut v.nodes)
+            apply(reconcile(shown, mut nodes, mut last_id))
+            shown = move nodes
+            if !visible { Platform.show(); visible = true }
+            if find_key(shown, commands.focusing) is .Some(id) { Platform.focus(id) }
+            commands = Commands {}
+            let .Some(reaction) = next_reaction(mut shown) else { return 0 }
+            v = reacting(root, move reaction)
+            continue
+        }
+        if std.mem.replace(mut v.reply, .None) is .Some(message) {
+            update(mut s, move message, mut commands)
+            if commands.quitting { return 0 }
+        }
+        v = drawing(root)
+    }
+}

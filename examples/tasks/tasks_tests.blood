@@ -1,0 +1,24 @@
+namespace tasks
+
+priv fn send(mut s: State, move msg: Msg) {
+    let commands = native.Commands.new()
+    update(mut s, move msg, mut commands)
+}
+
+test "a task is added, finished and cleared" {
+    let s = start()
+    send(mut s, .Draft("  Call mum "))
+    send(mut s, .Add)
+    assert s.draft == "" && s.tasks.len() == 4
+    assert s.tasks[3].title == "Call mum"
+    send(mut s, .Done { id: 4, done: true })
+    send(mut s, .ClearDone)
+    assert [t.id for t in s.tasks] == [1, 3]
+}
+
+test "a blank draft adds nothing" {
+    let s = start()
+    send(mut s, .Draft("   "))
+    send(mut s, .Add)
+    assert s.tasks.len() == 3
+}
