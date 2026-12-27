@@ -12,9 +12,8 @@ A view becomes a flat list of nodes. `reconcile` in `src/tree.blood` matches it 
 ## Add a platform
 
 1. Read [`backends/backend.h`](../backends/backend.h). Its twelve functions are the whole job, and the comments say what each must do.
-2. Replace `backends/windows/backend.c`. It holds only an `#error` today.
-3. Add the libraries and flags to that platform's `Link` in `package.blood`.
-4. Run the example and compare it with [`backends/macos/backend.m`](../backends/macos/backend.m) and [`backends/linux/backend.c`](../backends/linux/backend.c).
+2. Write them in a new folder in `backends/`, with the libraries and flags in that platform's `Link` in `package.blood`.
+3. Run the example and compare it with the other backends.
 
 Nothing in `src/` or in an app should change.
 
@@ -22,7 +21,7 @@ The parts that are easy to get wrong:
 
 - **Leftover space.** Text fields, spacers and lists grow, and so does a row or column holding one. If nothing in a row or column grows, its children keep their natural size at the start and the end stays empty.
 - **`bn_wait` must wake up** for events that come from the platform's loop itself, such as a screen reader pressing a button.
-- **No echo.** `bn_set_text` and `bn_set_number` must not queue a change event. GTK's `changed` signal fires for both, so block it.
+- **No echo.** `bn_set_text` and `bn_set_number` must not queue a change event. GTK's `changed` signal and Win32's `EN_CHANGE` fire for text the app sets, so block them.
 - **Quit is an event**, for the close button, the menu and logging out. The core calls `bn_close` and `main` returns.
 
 What I know about the toolchain (Blood 0.0.22):
@@ -46,6 +45,23 @@ What I know about the toolchain (Blood 0.0.22):
 - There's no translucent material, so glass is solid: a pane becomes a card, and the window and buttons look as usual.
 - Return on a focused checkbox switches it, as in other GTK apps, and doesn't press the default button.
 
+## Windows
+
+To build, install [LLVM](https://github.com/llvm/llvm-project/releases) and the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with "Desktop development with C++", which includes the Windows 11 SDK. Then install Blood in PowerShell and open a new window:
+
+```powershell
+curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1
+.\install.ps1 -Version 0.0.22
+```
+
+- Rows and columns are only layout. Every control is a child of the window, or of the list it scrolls in. That's how Tab and the default button expect it.
+- Version 6 of the common controls comes from a manifest inside `shell32.dll`, because the one Blood writes doesn't ask for it and `package.blood` can't add to it.
+- Dark controls use an undocumented Windows call, as Notepad++ does. If a future Windows drops it, apps stay light.
+- Win32 controls can't draw on a transparent window. `paint_on_glass` has each control draw itself on black and on white, and works out the transparency from the difference.
+- Glass needs Windows 11 22H2. Windows shows a flat colour instead when transparency is off, the window is inactive or there's no graphics card. Text fields and lists stay solid.
+- Windows allows 10,000 controls per app, so a list tops out at a few thousand rows.
+- A program that opens a window has no console, so `println` shows nothing in the terminal.
+
 ## Test without disturbing anyone
 
-`BLOOD_NATIVE_BACKGROUND=1 ./tasks` opens the window without taking the keyboard. On a Mac, `./tasks -NSRequiresAquaSystemAppearance YES` shows it in light mode when the system is dark, without touching the system setting. The Linux backend ignores the variable. Run it in a nested display instead.
+`BLOOD_NATIVE_BACKGROUND=1 ./tasks` opens the window without taking the keyboard. On a Mac, `./tasks -NSRequiresAquaSystemAppearance YES` shows it in light mode when the system is dark, without touching the system setting. It works on Windows too (`$env:BLOOD_NATIVE_BACKGROUND = 1`). The Linux backend ignores the variable. Run it in a nested display instead.

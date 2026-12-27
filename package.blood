@@ -30,6 +30,8 @@ Package {
         windows: Link {
             c_sources: ["backends/windows/backend.c"]
             include_dirs: ["backends"]
+            c_flags: ["-std=c23"]
+            libs: ["user32", "gdi32", "uxtheme", "dwmapi", "advapi32", "ole32", "oleacc", "shlwapi"]
         }
     }
 }

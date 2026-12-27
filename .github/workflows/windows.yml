@@ -1,0 +1,26 @@
+name: Windows
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1
+          .\install.ps1 -Version 0.0.22
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: blood check
+      - run: blood test
+      - run: blood build tasks.main -o tasks.exe
