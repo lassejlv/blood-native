@@ -18,7 +18,7 @@ jobs:
           persist-credentials: false
       - name: Install Blood
         run: |
-          curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1
+          curl.exe -fsSLO --retry 5 https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1
           .\install.ps1 -Version 0.0.22
           "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
       - run: blood check
