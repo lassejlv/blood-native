@@ -45,11 +45,11 @@ jobs:
           $p = Start-Process .\dialogs.exe -PassThru; $null = $p.Handle; Start-Sleep 4
           $root = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
           function Names { $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | % { $_.Current.Name } }
-          foreach ($name in 'Clear', 'Open…', 'Paste', 'Info', 'Open Website') {
-            $c = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $name)
-            $b = $root.FindFirst('Descendants', $c)
+          Add-Type 'using System; using System.Runtime.InteropServices; public class W { [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr a, IntPtr b); }'
+          foreach ($name in 'Clear', 'Open?', 'Save As?', 'Choose Folder?', 'Paste', 'Info', 'Open Website') {
+            $b = $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | ? { $_.Current.Name -like $name } | select -First 1
             if (!$b) { "no $name"; continue }
-            $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 1
-            "$name -> $((Names)[-1]) running=$(!$p.HasExited)"
+            $null = [W]::SendMessage([IntPtr]$b.Current.NativeWindowHandle, 0xF5, 0, 0); Start-Sleep 1
+            "$name -> $((Names) -join ' | ') running=$(!$p.HasExited)"
           }
           $null = $p.CloseMainWindow(); if (!$p.WaitForExit(5000)) { throw 'still running' }; "exit $($p.ExitCode)"
