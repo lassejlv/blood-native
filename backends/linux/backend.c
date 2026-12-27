@@ -401,3 +401,12 @@ void bn_close(void) {
     gdk_display_flush(gdk_display_get_default());
     memset(&app, 0, sizeof app);
 }
+
+// Not written yet. Each one answers "cancelled" or "failed" at once, so the app goes on.
+void bn_alert(uint32_t style, const uint8_t *title, size_t title_length, const uint8_t *message, size_t message_length,
+              const uint8_t *labels, size_t labels_length, const uint32_t *roles, size_t count) { emit(BN_ANSWER, 0); }
+void bn_pick(uint32_t kind, const uint8_t *name, size_t name_length, const uint8_t *extensions, size_t extensions_length) { emit(BN_ANSWER, 0); }
+void bn_write_clipboard(const uint8_t *text, size_t length) {}
+void bn_read_clipboard(void) { emit(BN_ANSWER, 0); }
+void bn_launch(uint32_t kind, const uint8_t *target, size_t length) { emit(BN_ANSWER, 0); }
+size_t bn_read_answer(uint8_t *buffer, size_t capacity) { return 0; }

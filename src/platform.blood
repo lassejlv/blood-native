@@ -48,6 +48,15 @@ priv fn EVENT_QUIT() -> u32 { 1 }
 priv fn EVENT_PRESS() -> u32 { 2 }
 priv fn EVENT_CHANGE() -> u32 { 3 }
 priv fn EVENT_SUBMIT() -> u32 { 4 }
+priv fn EVENT_ANSWER() -> u32 { 5 }
+
+priv fn PICK_FILE() -> u32 { 1 }
+priv fn PICK_FILES() -> u32 { 2 }
+priv fn PICK_FOLDER() -> u32 { 3 }
+priv fn PICK_SAVE() -> u32 { 4 }
+
+priv fn LAUNCH_URL() -> u32 { 1 }
+priv fn LAUNCH_FILE() -> u32 { 2 }
 
 /// The native backend the build target selected. `backends/backend.h` documents each call. Apps
 /// only name it in `main`: `provide { native.Platform } { .. }`.
@@ -63,5 +72,11 @@ pub extern service Platform {
     fn wait(mut event: Event) = "bn_wait"
     fn read_text(id: u32, mut buffer: [u8]) -> u64 = "bn_read_text"
     fn read_checked(id: u32) -> u32 = "bn_read_checked"
+    fn alert(style: u32, title: [u8], message: [u8], buttons: [u8], roles: [u32]) = "bn_alert"
+    fn pick(kind: u32, name: [u8], extensions: [u8]) = "bn_pick"
+    fn write_clipboard(text: [u8]) = "bn_write_clipboard"
+    fn read_clipboard() = "bn_read_clipboard"
+    fn launch(kind: u32, target: [u8]) = "bn_launch"
+    fn read_answer(mut buffer: [u8]) -> u64 = "bn_read_answer"
     fn close() = "bn_close"
 }

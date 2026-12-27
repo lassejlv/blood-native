@@ -1,4 +1,5 @@
 #import <AppKit/AppKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #include "backend.h"
 
 static NSString *string(const uint8_t *text, size_t length) {
@@ -285,11 +286,14 @@ static void showWindowGlass(BOOL glass);
 
 @end
 
-@interface BNApp : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate>
+@interface BNApp : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextFieldDelegate, NSOpenSavePanelDelegate>
 @property NSWindow *window;
 @property NSMutableDictionary<NSNumber *, BNNode *> *nodes;
 @property NSMutableArray<NSValue *> *events;
 @property NSView *backdrop;
+@property NSData *answer;
+@property NSArray<NSString *> *extensions;
+@property NSWindow *alert;
 @end
 
 static BNApp *app;
@@ -385,6 +389,15 @@ static NSView *control(uint32_t id) { return app.nodes[@(id)].view; }
 // request here and let `main` return.
 - (void)quitEvent:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply { emit(BN_QUIT, 0); }
 
+// A panel's own file types are looser: "txt" would let every kind of plain text through.
+- (BOOL)panel:(NSOpenPanel *)panel shouldEnableURL:(NSURL *)url {
+    NSNumber *folder, *package;
+    [url getResourceValue:&folder forKey:NSURLIsDirectoryKey error:nil];
+    [url getResourceValue:&package forKey:NSURLIsPackageKey error:nil];
+    if (folder.boolValue && !package.boolValue) return YES;
+    return [self.extensions containsObject:url.pathExtension.lowercaseString];
+}
+
 @end
 
 static NSMenuItem *item(NSMenu *menu, NSString *title, SEL action, NSString *key) {
@@ -449,6 +462,8 @@ uint32_t bn_open(const uint8_t *title, size_t length, uint32_t width, uint32_t h
         app.nodes = [NSMutableDictionary dictionary];
         app.events = [NSMutableArray array];
         NSApp.delegate = app;
+        // Files can't be picked in the background: the open panel cancels. An accessory app could, but
+        // its panels come to the front.
         [NSApp setActivationPolicy:background() ? NSApplicationActivationPolicyProhibited : NSApplicationActivationPolicyRegular];
         NSApp.mainMenu = menus(name);
 
@@ -646,7 +661,10 @@ void bn_wait(BNEvent *event) {
         @autoreleasepool {
             NSEvent *next = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:NSDate.distantFuture
                                                   inMode:NSDefaultRunLoopMode dequeue:YES];
-            if (next) [NSApp sendEvent:next];
+            // A button can have one key, and AppKit gives Escape to nothing but a button called Cancel.
+            if (next.type == NSEventTypeKeyDown && next.keyCode == 53 && app.alert && next.window == app.alert)
+                [app.window endSheet:app.alert returnCode:0];
+            else if (next) [NSApp sendEvent:next];
             [NSApp updateWindows];
         }
     }
@@ -670,10 +688,123 @@ uint32_t bn_read_checked(uint32_t id) {
 
 void bn_close(void) {
     @autoreleasepool {
+        NSWindow *sheet = app.window.attachedSheet;
+        if (sheet) [app.window endSheet:sheet returnCode:NSModalResponseAbort];
         [app.window orderOut:nil];
         [NSWorkspace.sharedWorkspace.notificationCenter removeObserver:app];
         app.window.delegate = nil;
         NSApp.delegate = nil;
         app = nil;
+    }
+}
+
+// The dialog may also end because the app is quitting.
+static void answer(uint32_t number, NSData *text) {
+    if (!app) return;
+    app.answer = text;
+    emit(BN_ANSWER, number);
+}
+
+static NSArray<NSString *> *split(const uint8_t *texts, size_t length) {
+    NSMutableArray *all = [[string(texts, length) componentsSeparatedByString:@"\0"] mutableCopy];
+    [all removeLastObject];
+    return all;
+}
+
+void bn_alert(uint32_t style, const uint8_t *title, size_t title_length, const uint8_t *message, size_t message_length,
+              const uint8_t *labels, size_t labels_length, const uint32_t *roles, size_t count) {
+    @autoreleasepool {
+        NSAlert *alert = [NSAlert new];
+        alert.alertStyle = style == BN_ERROR ? NSAlertStyleCritical : style == BN_WARNING ? NSAlertStyleWarning : NSAlertStyleInformational;
+        alert.messageText = string(title, title_length);
+        alert.informativeText = string(message, message_length);
+        // The first button gets the place of the default one, and Cancel comes last.
+        NSArray<NSString *> *titles = split(labels, labels_length);
+        for (size_t i = 1; i <= count; i++) {
+            size_t label = i % count;
+            NSButton *button = [alert addButtonWithTitle:titles[label]];
+            button.tag = (NSInteger)label;
+            button.keyEquivalent = roles[label] == 1 ? @"\r" : @"";
+            button.hasDestructiveAction = roles[label] == 2;
+        }
+        [alert beginSheetModalForWindow:app.window completionHandler:^(NSModalResponse response) {
+            app.alert = nil;
+            answer(response < 0 ? 0 : (uint32_t)response, nil);
+        }];
+        app.alert = alert.window;
+    }
+}
+
+void bn_pick(uint32_t kind, const uint8_t *name, size_t name_length, const uint8_t *extensions, size_t extensions_length) {
+    @autoreleasepool {
+        NSMutableArray<NSString *> *allowed = [NSMutableArray array];
+        for (NSString *extension in split(extensions, extensions_length)) [allowed addObject:extension.lowercaseString];
+        app.extensions = allowed;
+        NSSavePanel *panel;
+        if (kind == BN_PICK_SAVE) {
+            panel = [NSSavePanel savePanel];
+            panel.nameFieldStringValue = string(name, name_length);
+            NSMutableArray<UTType *> *types = [NSMutableArray array];
+            for (NSString *extension in allowed) [types addObject:[UTType typeWithFilenameExtension:extension] ?: UTTypeData];
+            panel.allowedContentTypes = types;
+        } else {
+            NSOpenPanel *open = [NSOpenPanel openPanel];
+            open.canChooseFiles = kind != BN_PICK_FOLDER;
+            open.canChooseDirectories = kind == BN_PICK_FOLDER;
+            open.canCreateDirectories = kind == BN_PICK_FOLDER;
+            open.allowsMultipleSelection = kind == BN_PICK_FILES;
+            if (allowed.count) open.delegate = app;
+            panel = open;
+        }
+        [panel beginSheetModalForWindow:app.window completionHandler:^(NSModalResponse response) {
+            if (response != NSModalResponseOK) {
+                answer(0, nil);
+                return;
+            }
+            NSMutableData *paths = [NSMutableData data];
+            for (NSURL *url in kind == BN_PICK_SAVE ? @[panel.URL] : ((NSOpenPanel *)panel).URLs) {
+                [paths appendData:[url.path dataUsingEncoding:NSUTF8StringEncoding]];
+                [paths appendBytes:"" length:1];
+            }
+            answer(1, paths);
+        }];
+    }
+}
+
+void bn_write_clipboard(const uint8_t *text, size_t length) {
+    @autoreleasepool {
+        [NSPasteboard.generalPasteboard clearContents];
+        [NSPasteboard.generalPasteboard setString:string(text, length) forType:NSPasteboardTypeString];
+    }
+}
+
+void bn_read_clipboard(void) {
+    @autoreleasepool {
+        NSString *text = [NSPasteboard.generalPasteboard stringForType:NSPasteboardTypeString];
+        text = [text stringByReplacingOccurrencesOfString:@"\r\n" withString:@"\n"];
+        answer(text != nil, [text dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES]);
+    }
+}
+
+void bn_launch(uint32_t kind, const uint8_t *target, size_t length) {
+    @autoreleasepool {
+        NSString *text = string(target, length);
+        NSURL *url = kind == BN_LAUNCH_URL ? [NSURL URLWithString:text] : text.length ? [NSURL fileURLWithPath:text] : nil;
+        if (!url) {
+            answer(0, nil);
+            return;
+        }
+        [NSWorkspace.sharedWorkspace openURL:url configuration:[NSWorkspaceOpenConfiguration configuration]
+                           completionHandler:^(NSRunningApplication *opened, NSError *error) {
+            dispatch_async(dispatch_get_main_queue(), ^{ answer(error == nil, nil); });
+        }];
+    }
+}
+
+size_t bn_read_answer(uint8_t *buffer, size_t capacity) {
+    @autoreleasepool {
+        NSData *text = app.answer;
+        if (text.length <= capacity) [text getBytes:buffer length:text.length];
+        return text.length;
     }
 }

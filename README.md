@@ -70,7 +70,7 @@ fn view(s: State, mut v: native.View<Msg>) {
     v.button("Add", .Add)
 }
 
-fn update(mut s: State, move msg: Msg, mut _commands: native.Commands) {
+fn update(mut s: State, move msg: Msg, mut _commands: native.Commands<Msg>) {
     match msg { .Add => s.count += 1 }
 }
 
@@ -83,18 +83,33 @@ pub fn main() -> u8 {
 
 `blood build` picks the controls for the target. The [guide](docs/guide.md) lists what you can put in a window.
 
+Alerts, confirmations, file pickers, the clipboard and opening links go through `commands`. The answer comes back as a message:
+
+```blood
+.AskClear => commands.confirm(native.Confirm {
+    title: "Remove 3 completed tasks?"
+    message: "You can't undo this."
+    buttons: [native.Choice { title: "Remove", role: .Destructive, send: .Clear }]
+})
+.Clear => s.tasks.retain { t => !t.done }
+```
+
+`blood build dialogs.main -o dialogs` builds a small app with a button for each of them.
+
 ## Platforms
 
-| | Controls | Status |
-|---|---|---|
-| macOS (Apple silicon) | AppKit | works |
-| Linux (x86-64) | GTK 4 with libadwaita 1.4 or later | works on X11 and Wayland |
-| Windows (x86-64) | Win32 common controls | works, tested on Windows Server 2025 |
+| | Controls | Windows and controls | Dialogs, clipboard and links |
+|---|---|---|---|
+| macOS (Apple silicon) | AppKit | work | work |
+| Linux (x86-64) | GTK 4 with libadwaita 1.4 or later | work on X11 and Wayland | not yet |
+| Windows (x86-64) | Win32 common controls | work, tested on Windows Server 2025 | not yet |
+
+Where it says "not yet", no dialog appears and the app gets the same answer as if the user had cancelled. So on Linux and Windows, Clear Completed in Tasks does nothing for now.
 
 ## The code
 
 - `src/` is the shared part, all Blood
 - `backends/` has one folder per platform, behind [one small C header](backends/backend.h)
-- `examples/tasks/` is the app in the picture
+- `examples/tasks/` is the app in the picture, and `examples/dialogs/` shows every dialog
 
 To add a control or a platform, read [docs/backends.md](docs/backends.md).

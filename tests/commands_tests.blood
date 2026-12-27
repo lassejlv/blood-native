@@ -1,0 +1,94 @@
+namespace native
+
+@derive(Eq, Show)
+priv enum Heard { One(str), Many(Vec<str>), Yes, No, Stopped }
+
+/// Answers the oldest request, as the run loop does once the platform has.
+priv fn hear(mut q: Queue<Heard>, number: u32, text: str) -> Option<Heard> {
+    q.asking = true
+    answer(mut q, number, text)
+}
+
+priv fn queue(move c: Commands<Heard>) -> Queue<Heard> {
+    let q = Queue<Heard> {}
+    for r in move c.requests { q.requests.push(move r) }
+    q
+}
+
+priv fn question(first: Role, second: Role) -> Confirm<Heard> {
+    Confirm {
+        title: "Sure?"
+        buttons: [Choice { title: "Yes", role: first, send: .Yes }, Choice { title: "No", role: second, send: .No }]
+        cancelled: .Some(.Stopped)
+    }
+}
+
+test "every button of a confirmation sends its own message" {
+    for number in 0..3 {
+        let c = Commands<Heard>.new()
+        c.confirm(question(.Normal, .Normal))
+        let q = queue(move c)
+        let expected: Heard = match number { 0 => .Stopped, 1 => .Yes, _ => .No }
+        assert hear(mut q, number.to_u32(), "") == .Some(move expected)
+    }
+}
+
+test "return presses the primary button, or cancel without one" {
+    let c = Commands<Heard>.new()
+    c.confirm(question(.Destructive, .Normal))
+    c.confirm(question(.Destructive, .Primary))
+    c.confirm(question(.Primary, .Primary))
+    let roles = [if r.ask is .Alert { roles, .. } { roles.clone() } else { [] } for r in c.requests]
+    assert roles == [[1, 2, 0], [0, 2, 1], [0, 1, 0]]
+}
+
+test "paths arrive in the message, also with odd names" {
+    let c = Commands<Heard>.new()
+    c.choose_file(.One, ["txt"])
+    c.choose_files(.Many)
+    let q = queue(move c)
+    assert hear(mut q, 1, "/tmp/Blåbær, rødgrød\n.txt\0") == .Some(.One("/tmp/Blåbær, rødgrød\n.txt"))
+    assert hear(mut q, 1, "/a b\0/ø\0") == .Some(.Many(["/a b", "/ø"]))
+}
+
+test "cancelling sends the app's message, or none" {
+    let c = Commands<Heard>.new()
+    c.choose_file(.One)
+    c.choose_folder(.One, .Some(.Stopped))
+    c.save_as(.One, "a.txt", ["txt"], .Some(.Stopped))
+    let q = queue(move c)
+    assert hear(mut q, 0, "") is .None
+    assert hear(mut q, 0, "") == .Some(.Stopped)
+    assert hear(mut q, 0, "") == .Some(.Stopped)
+}
+
+test "the clipboard always answers and an opened address only when it fails" {
+    let c = Commands<Heard>.new()
+    c.read_clipboard(.One)
+    c.read_clipboard(.One)
+    c.open_url("https://a.dk", .Some(.Stopped))
+    c.open_file("/gone", .Some(.Stopped))
+    let q = queue(move c)
+    assert hear(mut q, 1, "a\nb") == .Some(.One("a\nb"))
+    assert hear(mut q, 0, "") == .Some(.One(""))
+    assert hear(mut q, 1, "") is .None
+    assert hear(mut q, 0, "") == .Some(.Stopped)
+    assert q.requests.is_empty()
+}
+
+test "an answer nobody asked for is ignored" {
+    let q = Queue<Heard> {}
+    assert answer(mut q, 1, "x") is .None
+}
+
+test "only web and mail addresses are opened" {
+    assert is_web_address("https://a.dk") && is_web_address("HTTP://a.dk") && is_web_address("mailto:a@b.dk")
+    assert !is_web_address("file:///etc/passwd") && !is_web_address("calc.exe") && !is_web_address("C:\\a.exe")
+    assert !is_web_address("") && !is_web_address(" https://a.dk")
+}
+
+test "texts are packed for the C interface" {
+    assert pack(["Cancel", "Don\0't"]) == "Cancel\0Don't\0"
+    assert pack_extensions([".txt", "tar.gz"]) == "txt\0tar.gz\0"
+    assert pack([]) == ""
+}

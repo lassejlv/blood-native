@@ -1,4 +1,6 @@
 .blood/
 /tasks
 /tasks.exe
+/dialogs
+/dialogs.exe
 .DS_Store
