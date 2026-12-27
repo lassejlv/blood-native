@@ -74,8 +74,8 @@ What I know about Blood 0.0.22:
 To build, install [LLVM](https://github.com/llvm/llvm-project/releases) and the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/) with "Desktop development with C++", which includes the Windows 11 SDK. Then install Blood in PowerShell and open a new window:
 
 ```powershell
-curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1
-.\install.ps1 -Version 0.0.22
+curl.exe -fsSLO https://raw.githubusercontent.com/anomalyco/blood/v0.0.25/tools/install/install.ps1
+.\install.ps1 -Version 0.0.25
 ```
 
 - Rows and columns are only layout. Every control is a child of the window, or of the list it scrolls in. That's how Tab and the default button expect it.

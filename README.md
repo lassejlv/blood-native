@@ -43,7 +43,7 @@ Add it to your `package.blood`, then run `blood pkg lock`:
 ```blood
 Package {
     name: "counter"
-    toolchain: "0.0.22"
+    toolchain: "0.0.25"
     entry: "counter.main"
     deps: [
         Dep {
