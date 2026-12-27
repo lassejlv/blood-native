@@ -1,0 +1,55 @@
+name: Try stand-ins
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - run: sudo apt-get update -q && sudo apt-get install -qy clang libadwaita-1-dev xvfb xdotool imagemagick openbox
+      - run: |
+          curl -fsSLO --retry 5 https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.sh
+          sh install.sh --version 0.0.22
+          echo "$HOME/.blood/bin" >> $GITHUB_PATH
+      - run: blood check && blood test && blood build tasks.main -o tasks && blood build dialogs.main -o dialogs
+      - run: |
+          export DISPLAY=:9 GSK_RENDERER=cairo LIBGL_ALWAYS_SOFTWARE=1
+          Xvfb :9 -screen 0 900x700x24 & sleep 2; openbox & sleep 1
+          ./dialogs & app=$!
+          sleep 5; xdotool search --name Dialogs windowactivate --sync || true
+          xdotool key Tab; sleep 1; xdotool key space; sleep 2
+          import -window root asked.png
+          xdotool key ctrl+q; sleep 2
+          if kill -0 $app 2>/dev/null; then echo "still running"; exit 1; fi
+          wait $app; echo "exit $?"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: linux, path: asked.png }
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with: { persist-credentials: false }
+      - run: |
+          curl.exe -fsSLO --retry 5 https://raw.githubusercontent.com/anomalyco/blood/v0.0.22/tools/install/install.ps1
+          .\install.ps1 -Version 0.0.22
+          "$env:LOCALAPPDATA\Programs\Blood\bin" >> $env:GITHUB_PATH
+      - run: blood build dialogs.main -o dialogs.exe
+      - shell: powershell
+        run: |
+          Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+          $p = Start-Process .\dialogs.exe -PassThru; $null = $p.Handle; Start-Sleep 4
+          $root = [Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
+          function Names { $root.FindAll('Descendants', [Windows.Automation.Condition]::TrueCondition) | % { $_.Current.Name } }
+          foreach ($name in 'Clear', 'Open…', 'Paste', 'Info', 'Open Website') {
+            $c = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $name)
+            $b = $root.FindFirst('Descendants', $c)
+            if (!$b) { "no $name"; continue }
+            $b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep 1
+            "$name -> $((Names)[-1]) running=$(!$p.HasExited)"
+          }
+          $null = $p.CloseMainWindow(); if (!$p.WaitForExit(5000)) { throw 'still running' }; "exit $($p.ExitCode)"
