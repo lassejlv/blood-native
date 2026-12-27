@@ -22,11 +22,11 @@
 - `native.Button { enabled: true, role: .Normal, quiet: false, glass: false }`. The role is `.Normal`, `.Primary` (Return presses it) or `.Destructive`. A quiet button has no frame.
 - `native.TextField { placeholder: "", enabled: true, submit: .None }`. `submit` is the message for Return. Without one, Return presses the primary button.
 
-The menu bar, with Quit, Close Window and the Edit commands, is there without asking.
+On macOS the menu bar, with Quit, Close Window and the Edit commands, is there without asking. On Linux there's no menu bar, and Ctrl+Q and Ctrl+W quit.
 
 ## Glass
 
-`v.window_glass(true)` turns the whole window to glass. `glass: true` on a row or column makes it a floating pane, and on a button it makes the button glass. On macOS 26 and later this is Liquid Glass. Older versions blur the window and keep the rest plain.
+`v.window_glass(true)` turns the whole window to glass. `glass: true` on a row or column makes it a floating pane, and on a button it makes the button glass. On macOS 26 and later this is Liquid Glass. Older versions blur the window and keep the rest plain. On Linux everything stays solid, and a pane becomes a card.
 
 Everything is solid for people who turned on Reduce Transparency. Tie it to your state, as the example does, if you want a setting for it.
 

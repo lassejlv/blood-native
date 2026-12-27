@@ -12,7 +12,20 @@ Package {
         }
         linux: Link {
             c_sources: ["backends/linux/backend.c"]
-            include_dirs: ["backends"]
+            include_dirs: ["backends", "backends/linux/include"]
+            c_flags: [
+                "-std=c23"
+                "-I/usr/include/libadwaita-1"
+                "-I/usr/include/gtk-4.0"
+                "-I/usr/include/pango-1.0"
+                "-I/usr/include/harfbuzz"
+                "-I/usr/include/fribidi"
+                "-I/usr/include/cairo"
+                "-I/usr/include/gdk-pixbuf-2.0"
+                "-I/usr/include/graphene-1.0"
+                "-I/usr/include/glib-2.0"
+            ]
+            libs: ["adwaita-1", "gtk-4", "gobject-2.0", "glib-2.0"]
         }
         windows: Link {
             c_sources: ["backends/windows/backend.c"]

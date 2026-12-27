@@ -1,14 +1,23 @@
 # blood-native
 
-I wanted to write a desktop app once in [Blood](https://github.com/anomalyco/blood) and have it look like it belongs on every computer. So this draws nothing itself: you describe the window, and each platform fills it with its own controls. On a Mac those are real AppKit buttons, fields and lists, with Liquid Glass if you want it.
+I wanted to write a desktop app once in [Blood](https://github.com/anomalyco/blood) and have it look like it belongs on every computer. So this draws nothing itself: you describe the window, and each platform fills it with its own controls. On a Mac those are real AppKit buttons, fields and lists, with Liquid Glass if you want it. On Linux they're GTK.
 
 ![The Tasks example on macOS](docs/tasks.png)
 
-> It's an early prototype, and only macOS works so far.
+![The same example on Linux, light and dark](docs/tasks-linux.png)
+
+> It's an early prototype. macOS and Linux work so far.
 
 ## Try it
 
-You need [Blood](https://github.com/anomalyco/blood) and Xcode Command Line Tools 26 or later.
+You need [Blood](https://github.com/anomalyco/blood) and your platform's own libraries:
+
+| | |
+|---|---|
+| macOS | Xcode Command Line Tools 26 or later |
+| Ubuntu 24.04, Debian 13 | `sudo apt install git clang libadwaita-1-dev` |
+| Fedora | `sudo dnf install git clang libadwaita-devel` |
+| Arch | `sudo pacman -S git clang libadwaita` |
 
 ```sh
 git clone https://github.com/lassejlv/blood-native
@@ -69,7 +78,7 @@ pub fn main() -> u8 {
 | | Controls | Status |
 |---|---|---|
 | macOS (Apple silicon) | AppKit | works |
-| Linux | GTK 4 | not yet, the build stops and says so |
+| Linux (x86-64) | GTK 4 with libadwaita 1.4 or later | works on X11 and Wayland |
 | Windows | Win32 or WinUI | not yet, the build stops and says so |
 
 ## The code
